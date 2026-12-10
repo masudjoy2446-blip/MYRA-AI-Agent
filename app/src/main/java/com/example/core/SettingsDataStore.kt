@@ -242,7 +242,7 @@ data class MyraPreferences(
     val forceOfflineMode: Boolean = false,
     val bengaliOnlyLock: Boolean = true,
     val femaleVoiceLock: Boolean = true,
-    val githubRepo: String = "",
+    val githubRepo: String = DEFAULT_GITHUB_REPO,
     val githubToken: String = ""
 ) {
     val activePersonality: PersonalityPreset
@@ -256,6 +256,8 @@ data class MyraPreferences(
         }
     }
 }
+
+const val DEFAULT_GITHUB_REPO = "masudjoy2446-blip/MYRA-AI-Agent"
 
 class SettingsDataStore(private val context: Context) {
     private object Keys {
@@ -321,7 +323,7 @@ class SettingsDataStore(private val context: Context) {
             forceOfflineMode = prefs[Keys.FORCE_OFFLINE] ?: false,
             bengaliOnlyLock = bengaliLocked,
             femaleVoiceLock = femaleLocked,
-            githubRepo = prefs[Keys.GITHUB_REPO] ?: "",
+            githubRepo = prefs[Keys.GITHUB_REPO]?.ifBlank { DEFAULT_GITHUB_REPO } ?: DEFAULT_GITHUB_REPO,
             githubToken = prefs[Keys.GITHUB_TOKEN] ?: ""
         )
     }
@@ -438,7 +440,7 @@ class SettingsDataStore(private val context: Context) {
 
     suspend fun setGitHubConfig(repo: String, token: String) {
         context.myraDataStore.edit {
-            it[Keys.GITHUB_REPO] = repo.trim()
+            it[Keys.GITHUB_REPO] = repo.trim().ifBlank { DEFAULT_GITHUB_REPO }
             it[Keys.GITHUB_TOKEN] = token.trim()
         }
     }

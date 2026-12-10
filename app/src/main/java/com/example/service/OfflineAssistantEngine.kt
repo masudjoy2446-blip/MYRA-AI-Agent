@@ -665,13 +665,17 @@ class OfflineAssistantEngine(
         // Universal IR Blaster Voice/Chat Controls (TV, AC, Fan)
         if (irEngine != null) {
             if (containsAny(lower, "tv ", " tv", "টিভি", "television") || lower == "tv") {
-                val brand = when {
+                val savedTv = irEngine.getPreferredProfile(IrApplianceCategory.TV)
+                val explicitBrand = when {
                     containsAny(lower, "samsung", "স্যামসাং") -> "samsung"
                     containsAny(lower, "lg", "এলজি") -> "lg"
                     containsAny(lower, "sony", "সনি") -> "sony"
                     containsAny(lower, "mi ", "xiaomi", "শাওমি", "redmi") -> "mi_xiaomi"
-                    else -> "universal_tv"
+                    containsAny(lower, "tcl", "haier", "konka") -> "tcl_haier"
+                    else -> null
                 }
+                val brand = explicitBrand ?: savedTv?.first ?: "universal_tv"
+                val codeSet = if (explicitBrand == null) (savedTv?.second ?: 1) else 1
                 val action = when {
                     containsAny(lower, "mute", "unmute", "মিউট") -> "mute"
                     containsAny(lower, "volume up", "vol up", "sound up", "ভলিউম বাড়া", "সাউন্ড বাড়া", "আওয়াজ বাড়া") -> "vol_up"
@@ -681,7 +685,7 @@ class OfflineAssistantEngine(
                     containsAny(lower, "source", "hdmi", "input", "সোর্স") -> "source"
                     else -> "power"
                 }
-                val res = irEngine.sendButtonCommand(IrApplianceCategory.TV, brand, action)
+                val res = irEngine.sendButtonCommand(IrApplianceCategory.TV, brand, action, codeSet = codeSet)
                 val msg = if (isBengali) {
                     if (res.success) "টিভি রিমোট সিগন্যাল পাঠানো হয়েছে (${res.message})।"
                     else "টিভি রিমোট কাজ করেনি: ${res.message}"
@@ -692,13 +696,16 @@ class OfflineAssistantEngine(
             }
 
             if (Regex("\\bac\\b").containsMatchIn(lower) || containsAny(lower, "এসি", "air conditioner", "aircon")) {
-                val brand = when {
+                val savedAc = irEngine.getPreferredProfile(IrApplianceCategory.AC)
+                val explicitBrand = when {
                     containsAny(lower, "daikin", "ডাইকিন") -> "daikin"
                     containsAny(lower, "midea", "মিডিয়া") -> "midea"
                     containsAny(lower, "lg", "এলজি") -> "lg_ac"
                     containsAny(lower, "samsung", "স্যামসাং") -> "samsung_ac"
-                    else -> "gree_walton"
+                    else -> null
                 }
+                val brand = explicitBrand ?: savedAc?.first ?: "gree_walton"
+                val codeSet = if (explicitBrand == null) (savedAc?.second ?: 1) else 1
                 val tempMatch = Regex("\\b(1[6-9]|2[0-9]|30)\\b").find(normalizedDigits)?.value?.toIntOrNull()
                 val turnOff = containsAny(lower, "off", "বন্ধ", "অফ", "নিভাও") &&
                     !containsAny(lower, "on", "চালু", "অন")
@@ -713,7 +720,8 @@ class OfflineAssistantEngine(
                     tempC = temp,
                     mode = "Cool",
                     fanSpeed = "Auto",
-                    swing = containsAny(lower, "swing", "সুইং")
+                    swing = containsAny(lower, "swing", "সুইং"),
+                    codeSet = codeSet
                 )
                 val msg = if (isBengali) {
                     if (res.success) "এসি রিমোট সিগন্যাল পাঠানো হয়েছে (${res.message})।"
@@ -727,13 +735,16 @@ class OfflineAssistantEngine(
             val isFanIr = (containsAny(lower, "ফ্যান", "পাখা") || Regex("\\bfan\\b").containsMatchIn(lower)) &&
                 containsAny(lower, "on", "off", "speed", "oscillate", "swing", "চালু", "বন্ধ", "অফ", "অন", "বাড়া", "কমা", "স্পিড", "ঘোরা", "ir", "remote", "রিমোট")
             if (isFanIr) {
+                val savedFan = irEngine.getPreferredProfile(IrApplianceCategory.FAN)
+                val brand = savedFan?.first ?: "universal_fan"
+                val codeSet = savedFan?.second ?: 1
                 val action = when {
                     containsAny(lower, "speed up", "বাড়া", "বাড়াও", "স্পিড বাড়া") -> "speed_up"
                     containsAny(lower, "speed down", "কমা", "কমাও", "স্পিড কমা") -> "speed_down"
                     containsAny(lower, "oscillate", "swing", "ঘোরা") -> "oscillate"
                     else -> "power"
                 }
-                val res = irEngine.sendButtonCommand(IrApplianceCategory.FAN, "universal_fan", action)
+                val res = irEngine.sendButtonCommand(IrApplianceCategory.FAN, brand, action, codeSet = codeSet)
                 val msg = if (isBengali) {
                     if (res.success) "ফ্যান রিমোট সিগন্যাল পাঠানো হয়েছে (${res.message})।"
                     else "ফ্যান রিমোট কাজ করেনি: ${res.message}"

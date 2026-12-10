@@ -27,6 +27,7 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.AcUnit
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Air
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ErrorOutline
@@ -47,12 +48,14 @@ import androidx.compose.material.icons.rounded.Speaker
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -126,10 +129,17 @@ fun IrRemoteTab(
     val brandsForCategory = remember(selectedCategory) {
         IrRemoteEngine.BRAND_PROFILES.filter { it.category == selectedCategory }
     }
-    var selectedBrandId by remember(selectedCategory) {
-        mutableStateOf(brandsForCategory.firstOrNull()?.id ?: "universal_tv")
+    val preferredProfile = remember(selectedCategory, irScanState.lastMatchedBrandId, irScanState.lastMatchedCodeSet) {
+        viewModel.getPreferredIrProfile(selectedCategory)
     }
-    var selectedCodeSet by remember(selectedBrandId, selectedCategory) { mutableIntStateOf(1) }
+    var selectedBrandId by remember(selectedCategory) {
+        mutableStateOf(preferredProfile?.first ?: brandsForCategory.firstOrNull()?.id ?: "universal_tv")
+    }
+    var selectedCodeSet by remember(selectedCategory) {
+        mutableIntStateOf(preferredProfile?.second ?: 1)
+    }
+    var showAutoWizard by remember { mutableStateOf(false) }
+    var isAutoDeviceCurrentlyOn by remember { mutableStateOf(false) }
     var smartTvIpInput by remember { mutableStateOf("") }
     var smartTvBrandInput by remember { mutableStateOf(SmartTvBrandType.SAMSUNG_TIZEN) }
     var showSmartTvPanel by remember { mutableStateOf(false) }
@@ -302,13 +312,38 @@ fun IrRemoteTab(
             }
         }
 
-        // 2. Appliance Category Selector
+        // 2. Appliance Category Selector + Prominent Auto Match Trigger
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
+            Button(
+                onClick = { showAutoWizard = !showAutoWizard },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (showAutoWizard || irScanState.isScanning) EmeraldReady else VibrantViolet
+                ),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 48.dp)
+                    .testTag("ir_auto_wizard_toggle_btn")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AutoAwesome,
+                    contentDescription = "Auto Detect IR",
+                    tint = Color.White,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = if (irScanState.isScanning) "অটো চলছে..." else "অটো (Auto)",
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
             IrApplianceCategory.entries.forEach { cat ->
                 val icon = when (cat) {
                     IrApplianceCategory.TV -> Icons.Rounded.Tv
@@ -335,6 +370,356 @@ fun IrRemoteTab(
                         .defaultMinSize(minHeight = 48.dp)
                         .testTag("ir_cat_${cat.name.lowercase()}")
                 )
+            }
+        }
+
+        // 2a. Interactive Smart Auto IR Matching Wizard (Device Picker -> ON/OFF State -> Power ON / VOL+ / Speed+ / Temp Scan)
+        if (showAutoWizard || irScanState.isScanning) {
+            val autoEligibleCategories = remember {
+                IrApplianceCategory.entries.filter { it != IrApplianceCategory.CUSTOM }
+            }
+            val activeWizardCat = if (selectedCategory == IrApplianceCategory.CUSTOM) {
+                IrApplianceCategory.TV
+            } else {
+                selectedCategory
+            }
+            val offHint = when (activeWizardCat) {
+                IrApplianceCategory.CAMERA -> "সাথে সাথে শাটার ক্লিক (Shutter) সিগন্যাল পাঠাবে"
+                IrApplianceCategory.RGB_LIGHT -> "লাইট চালু (ON) করার সিগন্যাল একের পর এক পাঠাবে"
+                else -> "${activeWizardCat.bengaliLabel} চালু (Power ON) করার সিগন্যাল একের পর এক পাঠাবে"
+            }
+            val onHint = when (activeWizardCat) {
+                IrApplianceCategory.TV,
+                IrApplianceCategory.STB_AUDIO,
+                IrApplianceCategory.PROJECTOR -> "ভলিউম আপ (VOL+) সিগন্যাল একের পর এক পাঠাবে"
+                IrApplianceCategory.AC -> "তাপমাত্রা পরিবর্তন (25°C) সিগন্যাল একের পর এক পাঠাবে"
+                IrApplianceCategory.FAN -> "ফ্যান স্পিড বাড়ানোর (Speed+) সিগন্যাল একের পর এক পাঠাবে"
+                IrApplianceCategory.RGB_LIGHT -> "আলো বাড়ানোর (Bright+) সিগন্যাল একের পর এক পাঠাবে"
+                IrApplianceCategory.CAMERA -> "২-সেকেন্ড টাইমার শাটার সিগন্যাল একের পর এক পাঠাবে"
+                IrApplianceCategory.CUSTOM -> "কাস্টম সিগন্যাল পাঠাবে"
+            }
+
+            GlassCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("ir_auto_wizard_card"),
+                accentColor = if (irScanState.isScanning) EmeraldReady else NeonCyanAccent
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "অটো আইআর সিগন্যাল ম্যাচিং (Auto)",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "ডিভাইস ও অন/অফ অবস্থা বেছে নিলে রিমোট নিজে থেকেই সঠিক সিগন্যাল খুঁজবে",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (!irScanState.isScanning) {
+                        OutlinedButton(
+                            onClick = { showAutoWizard = false },
+                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                        ) {
+                            Text("Close")
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = "১. কোন ডিভাইস চালাতে চান? (নাম বেছে নিন)",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = NeonCyanAccent
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    autoEligibleCategories.forEach { cat ->
+                        FilterChip(
+                            selected = activeWizardCat == cat,
+                            onClick = {
+                                if (!irScanState.isScanning) {
+                                    selectedCategory = cat
+                                }
+                            },
+                            label = { Text("${cat.bengaliLabel} (${cat.label})") },
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("ir_auto_dev_${cat.name.lowercase()}")
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = if (activeWizardCat == IrApplianceCategory.CAMERA) {
+                        "২. কোন মোড টেস্ট করবেন?"
+                    } else {
+                        "২. আপনার ${activeWizardCat.bengaliLabel} এখন কি অবস্থায় আছে?"
+                    },
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = NeonCyanAccent
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        onClick = {
+                            if (!irScanState.isScanning) isAutoDeviceCurrentlyOn = false
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (!isAutoDeviceCurrentlyOn) {
+                            VibrantViolet.copy(alpha = 0.24f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                        },
+                        border = BorderStroke(
+                            1.5.dp,
+                            if (!isAutoDeviceCurrentlyOn) VibrantViolet else MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 64.dp)
+                            .testTag("ir_auto_state_off_btn")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PowerSettingsNew,
+                                    contentDescription = "Device OFF",
+                                    tint = if (!isAutoDeviceCurrentlyOn) Color(0xFFFF7A7A) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = if (activeWizardCat == IrApplianceCategory.CAMERA) "Instant" else "বন্ধ আছে (OFF)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Text(
+                                text = offHint,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Surface(
+                        onClick = {
+                            if (!irScanState.isScanning) isAutoDeviceCurrentlyOn = true
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (isAutoDeviceCurrentlyOn) {
+                            EmeraldReady.copy(alpha = 0.2f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                        },
+                        border = BorderStroke(
+                            1.5.dp,
+                            if (isAutoDeviceCurrentlyOn) EmeraldReady else MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 64.dp)
+                            .testTag("ir_auto_state_on_btn")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.VolumeUp,
+                                    contentDescription = "Device ON",
+                                    tint = if (isAutoDeviceCurrentlyOn) EmeraldReady else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = if (activeWizardCat == IrApplianceCategory.CAMERA) "2s Delay" else "চালু আছে (ON)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Text(
+                                text = onHint,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+
+                if (!irScanState.isScanning) {
+                    Button(
+                        onClick = {
+                            selectedCategory = activeWizardCat
+                            viewModel.startIrAutoScan(
+                                category = activeWizardCat,
+                                isDeviceCurrentlyOn = isAutoDeviceCurrentlyOn
+                            )
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = VibrantViolet),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .testTag("ir_auto_wizard_start_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = "Start Auto Scan",
+                            tint = Color.White
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (isAutoDeviceCurrentlyOn) {
+                                "অটো শুরু করুন (${activeWizardCat.bengaliLabel} চালু আছে)"
+                            } else {
+                                "অটো শুরু করুন (${activeWizardCat.bengaliLabel} বন্ধ আছে)"
+                            },
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                } else {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        color = VibrantViolet.copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, EmeraldReady.copy(alpha = 0.55f))
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            val progress = if (irScanState.totalSteps > 0) {
+                                irScanState.stepIndex.toFloat() / irScanState.totalSteps.toFloat()
+                            } else 0f
+                            LinearProgressIndicator(
+                                progress = { progress },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                            )
+                            Text(
+                                text = "${irScanState.category.bengaliLabel} (${if (irScanState.isDeviceCurrentlyOn) "চালু আছে" else "বন্ধ আছে"}) • ধাপ ${irScanState.stepIndex}/${irScanState.totalSteps}",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = EmeraldReady
+                            )
+                            Text(
+                                text = irScanState.statusText,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "ফোনটি ${irScanState.category.bengaliLabel}-এর দিকে ধরে রাখুন। কাজ করলেই নিচের সবুজ বাটনে চাপ দিন!",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+
+                            Button(
+                                onClick = {
+                                    if (irScanState.currentBrandId.isNotBlank()) {
+                                        selectedCategory = irScanState.category
+                                        selectedBrandId = irScanState.currentBrandId
+                                        selectedCodeSet = irScanState.currentCodeSet
+                                    }
+                                    viewModel.stopIrAutoScan(matched = true)
+                                    showAutoWizard = false
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = EmeraldReady),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(52.dp)
+                                    .testTag("ir_auto_scan_match_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CheckCircle,
+                                    contentDescription = "Save matched code",
+                                    tint = Color.White
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = "কাজ করেছে! সেভ করুন (${irScanState.currentBrandName})",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = { viewModel.stepIrAutoScan(-1) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("ir_auto_prev_btn")
+                                ) {
+                                    Text("আগেরটি")
+                                }
+                                FilledTonalButton(
+                                    onClick = { viewModel.togglePauseIrAutoScan() },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("ir_auto_pause_btn")
+                                ) {
+                                    Text(if (irScanState.isPaused) "চালু" else "পজ")
+                                }
+                                OutlinedButton(
+                                    onClick = { viewModel.stepIrAutoScan(1) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("ir_auto_next_btn")
+                                ) {
+                                    Text("পরেরটি")
+                                }
+                                OutlinedButton(
+                                    onClick = { viewModel.stopIrAutoScan(matched = false) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("ir_auto_stop_btn")
+                                ) {
+                                    Text("বন্ধ")
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -485,7 +870,7 @@ fun IrRemoteTab(
             }
         }
 
-        // 3. Brand Profile + Signal Code Set Switcher + Auto-Find Scanner
+        // 3. Brand Profile + Signal Code Set Switcher + Quick Auto Trigger
         if (brandsForCategory.isNotEmpty()) {
             GlassCard(modifier = Modifier.fillMaxWidth()) {
                 Row(
@@ -493,68 +878,33 @@ fun IrRemoteTab(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "Select ${selectedCategory.label} Brand",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.weight(1f)
-                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Select ${selectedCategory.label} Brand",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        if (preferredProfile != null && preferredProfile.first == selectedBrandId) {
+                            Text(
+                                text = "✓ Saved Match • Code #${preferredProfile.second}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = EmeraldReady
+                            )
+                        }
+                    }
                     FilledTonalButton(
                         onClick = {
                             if (irScanState.isScanning) {
                                 viewModel.stopIrAutoScan(matched = false)
                             } else {
-                                viewModel.startIrAutoScan(selectedCategory)
+                                showAutoWizard = true
                             }
                         },
                         modifier = Modifier
                             .defaultMinSize(minHeight = 48.dp)
                             .testTag("ir_auto_scan_btn")
                     ) {
-                        Text(if (irScanState.isScanning) "Stop Scan" else "Auto-Find Code")
-                    }
-                }
-
-                if (irScanState.isScanning && irScanState.category == selectedCategory) {
-                    Spacer(Modifier.height(8.dp))
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp),
-                        color = VibrantViolet.copy(alpha = 0.16f),
-                        border = BorderStroke(1.dp, VibrantViolet.copy(alpha = 0.45f))
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                text = "${irScanState.statusText} (${irScanState.stepIndex}/${irScanState.totalSteps})",
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = "Point your IR phone toward your ${selectedCategory.label}. Tap below the moment it turns ON/OFF!",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Button(
-                                onClick = {
-                                    if (irScanState.currentBrandId.isNotBlank()) {
-                                        selectedBrandId = irScanState.currentBrandId
-                                        selectedCodeSet = irScanState.currentCodeSet
-                                    }
-                                    viewModel.stopIrAutoScan(matched = true)
-                                },
-                                colors = ButtonDefaults.buttonColors(containerColor = EmeraldReady),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(48.dp)
-                                    .testTag("ir_auto_scan_match_btn")
-                            ) {
-                                Text("It Worked! Select ${irScanState.currentBrandName}", color = Color.White)
-                            }
-                        }
+                        Text(if (irScanState.isScanning) "Stop Scan" else "অটো খুঁজুন")
                     }
                 }
 
@@ -568,7 +918,10 @@ fun IrRemoteTab(
                     brandsForCategory.forEach { profile ->
                         FilterChip(
                             selected = selectedBrandId == profile.id,
-                            onClick = { selectedBrandId = profile.id },
+                            onClick = {
+                                selectedBrandId = profile.id
+                                viewModel.savePreferredIrProfile(selectedCategory, profile.id, selectedCodeSet)
+                            },
                             label = { Text(profile.name) },
                             modifier = Modifier
                                 .defaultMinSize(minHeight = 48.dp)
@@ -591,7 +944,10 @@ fun IrRemoteTab(
                     (1..3).forEach { variant ->
                         FilterChip(
                             selected = selectedCodeSet == variant,
-                            onClick = { selectedCodeSet = variant },
+                            onClick = {
+                                selectedCodeSet = variant
+                                viewModel.savePreferredIrProfile(selectedCategory, selectedBrandId, variant)
+                            },
                             label = { Text("Code #$variant") },
                             modifier = Modifier
                                 .defaultMinSize(minHeight = 48.dp)
@@ -600,7 +956,7 @@ fun IrRemoteTab(
                     }
                 }
                 Text(
-                    text = "If a device doesn't respond on Code #1, try Code #2/#3 or tap Auto-Find Code.",
+                    text = "রিমোট কাজ না করলে ওপরের 'অটো (Auto)' বাটনে চাপ দিয়ে ডিভাইস ও অন/অফ অবস্থা বেছে নিন।",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

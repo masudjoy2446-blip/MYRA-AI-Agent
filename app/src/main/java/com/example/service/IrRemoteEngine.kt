@@ -6,15 +6,15 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 
-enum class IrApplianceCategory(val label: String) {
-    TV("TV"),
-    AC("AC"),
-    FAN("Fan"),
-    STB_AUDIO("STB / Audio"),
-    RGB_LIGHT("RGB Light"),
-    PROJECTOR("Projector"),
-    CAMERA("Camera"),
-    CUSTOM("Custom")
+enum class IrApplianceCategory(val label: String, val bengaliLabel: String) {
+    TV("TV", "টিভি"),
+    AC("AC", "এসি"),
+    FAN("Fan", "ফ্যান"),
+    STB_AUDIO("STB / Audio", "সেট-টপ বক্স / সাউন্ড"),
+    RGB_LIGHT("RGB Light", "RGB লাইট"),
+    PROJECTOR("Projector", "প্রজেক্টর"),
+    CAMERA("Camera", "ক্যামেরা"),
+    CUSTOM("Custom", "কাস্টম")
 }
 
 data class IrBrandProfile(
@@ -240,6 +240,26 @@ class IrRemoteEngine private constructor(context: Context) {
         SavedCustomIrButton("preset_rgb_on", "LED Strip ON (00FF:03FC)", "00FF", "03FC", 38000),
         SavedCustomIrButton("preset_rgb_off", "LED Strip OFF (00FF:02FD)", "00FF", "02FD", 38000)
     )
+
+    // --- Preferred Matched Brand Persistence per Category ---
+
+    fun savePreferredProfile(category: IrApplianceCategory, brandId: String, codeSet: Int) {
+        prefs.edit()
+            .putString("$KEY_PREFERRED_BRAND_PREFIX${category.name}", brandId)
+            .putInt("$KEY_PREFERRED_CODESET_PREFIX${category.name}", codeSet.coerceIn(1, 3))
+            .apply()
+    }
+
+    fun getPreferredProfile(category: IrApplianceCategory): Pair<String, Int>? {
+        val brandId = prefs.getString("$KEY_PREFERRED_BRAND_PREFIX${category.name}", null)
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+            ?: return null
+        val exists = BRAND_PROFILES.any { it.category == category && it.id == brandId }
+        if (!exists) return null
+        val codeSet = prefs.getInt("$KEY_PREFERRED_CODESET_PREFIX${category.name}", 1).coerceIn(1, 3)
+        return brandId to codeSet
+    }
 
     // --- Main Button Dispatcher (Local IR -> Wi-Fi Peer -> Bluetooth Peer -> BT HID Smart TV) ---
 
@@ -827,6 +847,82 @@ class IrRemoteEngine private constructor(context: Context) {
                 Triple(38000, encodeNec8(baseAddr, cmd), label)
             }
 
+            "walton_vision_alt" -> {
+                val (addr, cmd) = when (codeSet) {
+                    2 -> 0xDF to when (action) {
+                        "power" -> 0x0D
+                        "vol_up" -> 0x15
+                        "vol_down" -> 0x1C
+                        "ch_up" -> 0x1B
+                        "ch_down" -> 0x1F
+                        "mute" -> 0x09
+                        "source" -> 0x0F
+                        "menu" -> 0x5B
+                        "ok" -> 0x21
+                        else -> universalNecTvCmd(action, 2) ?: return null
+                    }
+                    3 -> 0x00 to when (action) {
+                        "power" -> 0x45
+                        "vol_up" -> 0x46
+                        "vol_down" -> 0x44
+                        "ch_up" -> 0x47
+                        "ch_down" -> 0x43
+                        "mute" -> 0x40
+                        else -> universalNecTvCmd(action, 1) ?: return null
+                    }
+                    else -> 0x04 to when (action) {
+                        "power" -> 0x08
+                        "vol_up" -> 0x02
+                        "vol_down" -> 0x03
+                        "ch_up" -> 0x00
+                        "ch_down" -> 0x01
+                        "mute" -> 0x09
+                        "source" -> 0x0B
+                        "menu" -> 0x43
+                        "ok" -> 0x44
+                        "up" -> 0x40
+                        "down" -> 0x41
+                        "left" -> 0x07
+                        "right" -> 0x06
+                        else -> universalNecTvCmd(action, 1) ?: return null
+                    }
+                }
+                Triple(38000, encodeNec8(addr, cmd), label)
+            }
+
+            "tcl_haier" -> {
+                val (addr, cmd) = when (codeSet) {
+                    2 -> 0x40 to when (action) {
+                        "power" -> 0x48
+                        "vol_up" -> 0x02
+                        "vol_down" -> 0x03
+                        "ch_up" -> 0x00
+                        "ch_down" -> 0x01
+                        "mute" -> 0x09
+                        else -> universalNecTvCmd(action, 2) ?: return null
+                    }
+                    3 -> 0x20 to when (action) {
+                        "power" -> 0x10
+                        "vol_up" -> 0x14
+                        "vol_down" -> 0x15
+                        "ch_up" -> 0x12
+                        "ch_down" -> 0x13
+                        "mute" -> 0x11
+                        else -> universalNecTvCmd(action, 1) ?: return null
+                    }
+                    else -> 0xF0 to when (action) {
+                        "power" -> 0x0B
+                        "vol_up" -> 0x0E
+                        "vol_down" -> 0x0F
+                        "ch_up" -> 0x12
+                        "ch_down" -> 0x13
+                        "mute" -> 0x0D
+                        else -> universalNecTvCmd(action, 1) ?: return null
+                    }
+                }
+                Triple(38000, encodeNec8(addr, cmd), label)
+            }
+
             else -> {
                 // Walton / Vision / TCL / Universal TV with 3 standard NEC address variants
                 val addr = when (codeSet) {
@@ -934,6 +1030,35 @@ class IrRemoteEngine private constructor(context: Context) {
     // --- 2. Fan Signals ---
 
     private fun buildFanSignal(brandId: String, action: String, codeSet: Int): Triple<Int, IntArray, String>? {
+        if (brandId == "minister_superstar_fan") {
+            val (addr, cmd) = when (codeSet) {
+                2 -> 0x02 to when (action) {
+                    "power" -> 0x45
+                    "speed_up" -> 0x46
+                    "speed_down" -> 0x44
+                    "oscillate" -> 0x47
+                    "timer" -> 0x43
+                    else -> 0x48
+                }
+                3 -> 0x80 to when (action) {
+                    "power" -> 0x12
+                    "speed_up" -> 0x1A
+                    "speed_down" -> 0x1E
+                    "oscillate" -> 0x1B
+                    "timer" -> 0x1F
+                    else -> 0x10
+                }
+                else -> 0x00 to when (action) {
+                    "power" -> 0x00
+                    "speed_up" -> 0x01
+                    "speed_down" -> 0x02
+                    "oscillate" -> 0x03
+                    "timer" -> 0x04
+                    else -> 0x05
+                }
+            }
+            return Triple(38000, encodeNec8(addr, cmd), "$brandId Fan ${action.uppercase()}")
+        }
         val address = when (brandId) {
             "walton_fan" -> when (codeSet) {
                 2 -> 0x40
@@ -1292,6 +1417,11 @@ class IrRemoteEngine private constructor(context: Context) {
                 2 -> encodeMidea48(0xB2, powerOn, tempC, mode, fanSpeed, swing, turbo)
                 3 -> encodeGree67(powerOn, tempC, mode, fanSpeed, swing, turbo, sleep, eco, lightDisplay, timerHours)
                 else -> encodeHaier104(powerOn, tempC, mode, fanSpeed, swing, turbo, sleep)
+            }
+            "walton_singer_ac" -> when (codeSet) {
+                2 -> encodeMidea48(0xB2, powerOn, tempC, mode, fanSpeed, swing, turbo)
+                3 -> encodeLgAc28(powerOn, tempC, mode, fanSpeed, leadMark = 8400, leadSpace = 4200)
+                else -> encodeGree67(powerOn, tempC, mode, fanSpeed, swing, turbo, sleep, eco, lightDisplay, timerHours)
             }
             else -> {
                 // gree_walton (Gree / Walton / Singer / Minister / Universal)
@@ -1704,10 +1834,14 @@ class IrRemoteEngine private constructor(context: Context) {
     companion object {
         private const val PREFS_NAME = "myra_ir_remote_prefs"
         private const val KEY_CUSTOM_BUTTONS = "custom_ir_buttons_json"
+        private const val KEY_PREFERRED_BRAND_PREFIX = "preferred_brand_"
+        private const val KEY_PREFERRED_CODESET_PREFIX = "preferred_codeset_"
 
         val BRAND_PROFILES = listOf(
             // TV
             IrBrandProfile("universal_tv", "Walton / Vision / TCL", IrApplianceCategory.TV),
+            IrBrandProfile("walton_vision_alt", "Walton / Minister / Vision #2", IrApplianceCategory.TV),
+            IrBrandProfile("tcl_haier", "TCL / Haier / Konka TV", IrApplianceCategory.TV),
             IrBrandProfile("samsung", "Samsung TV", IrApplianceCategory.TV),
             IrBrandProfile("lg", "LG TV", IrApplianceCategory.TV),
             IrBrandProfile("sony", "Sony Bravia", IrApplianceCategory.TV),
@@ -1717,6 +1851,7 @@ class IrRemoteEngine private constructor(context: Context) {
 
             // AC
             IrBrandProfile("gree_walton", "Gree / Walton / Singer", IrApplianceCategory.AC),
+            IrBrandProfile("walton_singer_ac", "Walton / Singer / Minister AC", IrApplianceCategory.AC),
             IrBrandProfile("midea", "Midea / Carrier / General", IrApplianceCategory.AC),
             IrBrandProfile("daikin", "Daikin AC", IrApplianceCategory.AC),
             IrBrandProfile("lg_ac", "LG Dual Inverter", IrApplianceCategory.AC),
@@ -1726,6 +1861,7 @@ class IrRemoteEngine private constructor(context: Context) {
             // Fan
             IrBrandProfile("universal_fan", "Universal IR Fan", IrApplianceCategory.FAN),
             IrBrandProfile("walton_fan", "Walton / Vision Fan", IrApplianceCategory.FAN),
+            IrBrandProfile("minister_superstar_fan", "Minister / SuperStar / Click", IrApplianceCategory.FAN),
             IrBrandProfile("havells_atomberg", "Atomberg / Havells", IrApplianceCategory.FAN),
 
             // STB & Audio

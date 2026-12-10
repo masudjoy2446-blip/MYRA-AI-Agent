@@ -63,13 +63,19 @@ import kotlinx.coroutines.withContext
 
 data class IrAutoScanState(
     val isScanning: Boolean = false,
+    val isPaused: Boolean = false,
     val category: IrApplianceCategory = IrApplianceCategory.TV,
+    val isDeviceCurrentlyOn: Boolean = false,
+    val testActionLabel: String = "",
     val currentBrandId: String = "",
     val currentBrandName: String = "",
     val currentCodeSet: Int = 1,
     val stepIndex: Int = 0,
     val totalSteps: Int = 0,
-    val statusText: String = ""
+    val statusText: String = "",
+    val lastMatchedBrandId: String? = null,
+    val lastMatchedBrandName: String? = null,
+    val lastMatchedCodeSet: Int = 1
 )
 
 class ControlAutomationViewModel(
@@ -338,60 +344,166 @@ class ControlAutomationViewModel(
         _statusMessage.value = "Removed saved IR button."
     }
 
-    fun startIrAutoScan(category: IrApplianceCategory) {
+    fun getPreferredIrProfile(category: IrApplianceCategory): Pair<String, Int>? {
+        return irEngine?.getPreferredProfile(category)
+    }
+
+    fun savePreferredIrProfile(category: IrApplianceCategory, brandId: String, codeSet: Int) {
+        irEngine?.savePreferredProfile(category, brandId, codeSet)
+    }
+
+    private fun resolveAutoScanAction(
+        category: IrApplianceCategory,
+        isDeviceCurrentlyOn: Boolean
+    ): Pair<String, String> {
+        return when (category) {
+            IrApplianceCategory.TV -> if (isDeviceCurrentlyOn) {
+                "vol_up" to "ভলিউম আপ (VOL+)"
+            } else {
+                "power" to "পাওয়ার অন (Power ON)"
+            }
+            IrApplianceCategory.AC -> if (isDeviceCurrentlyOn) {
+                "temp_up" to "তাপমাত্রা পরিবর্তন (25°C)"
+            } else {
+                "power_on" to "এসি চালু (Power ON 24°C)"
+            }
+            IrApplianceCategory.FAN -> if (isDeviceCurrentlyOn) {
+                "speed_up" to "ফ্যান স্পিড আপ (Speed+)"
+            } else {
+                "power" to "ফ্যান অন (Power ON)"
+            }
+            IrApplianceCategory.STB_AUDIO -> if (isDeviceCurrentlyOn) {
+                "vol_up" to "ভলিউম আপ (VOL+)"
+            } else {
+                "power" to "পাওয়ার অন (Power ON)"
+            }
+            IrApplianceCategory.PROJECTOR -> if (isDeviceCurrentlyOn) {
+                "vol_up" to "ভলিউম আপ (VOL+)"
+            } else {
+                "power" to "পাওয়ার অন (Power ON)"
+            }
+            IrApplianceCategory.RGB_LIGHT -> if (isDeviceCurrentlyOn) {
+                "bright_up" to "আলো বাড়ানো (Bright+)"
+            } else {
+                "on" to "লাইট অন (Light ON)"
+            }
+            IrApplianceCategory.CAMERA -> if (isDeviceCurrentlyOn) {
+                "shutter_2s" to "২-সেকেন্ড শাটার"
+            } else {
+                "shutter" to "শাটার ট্রিগার"
+            }
+            IrApplianceCategory.CUSTOM -> "power" to "কাস্টম সিগন্যাল"
+        }
+    }
+
+    fun startIrAutoScan(
+        category: IrApplianceCategory,
+        isDeviceCurrentlyOn: Boolean = false,
+        startIndex: Int = 0
+    ) {
         val engine = irEngine ?: return
         val candidates = engine.getAutoScanCandidates(category)
         if (candidates.isEmpty()) {
-            _statusMessage.value = "No preset brands for ${category.label} auto-scan."
+            _statusMessage.value = "${category.bengaliLabel} ক্যাটাগরির জন্য অটো স্ক্যান প্রিসেট নেই।"
             return
         }
+        val (action, actionLabel) = resolveAutoScanAction(category, isDeviceCurrentlyOn)
+        val safeStart = startIndex.coerceIn(0, candidates.lastIndex)
+
         irScanJob?.cancel()
         irScanJob = viewModelScope.launch {
-            for (idx in candidates.indices) {
+            var idx = safeStart
+            while (idx < candidates.size && isActive) {
+                while (_irScanState.value.isPaused && isActive) {
+                    delay(200L)
+                }
                 if (!isActive) break
                 val c = candidates[idx]
-                _irScanState.value = IrAutoScanState(
+                _irScanState.value = _irScanState.value.copy(
                     isScanning = true,
+                    isPaused = false,
                     category = category,
+                    isDeviceCurrentlyOn = isDeviceCurrentlyOn,
+                    testActionLabel = actionLabel,
                     currentBrandId = c.brandId,
                     currentBrandName = c.brandName,
                     currentCodeSet = c.codeSet,
                     stepIndex = idx + 1,
                     totalSteps = candidates.size,
-                    statusText = "Testing ${c.brandName} (Code #${c.codeSet})..."
+                    statusText = "${c.brandName} (Code #${c.codeSet}) • $actionLabel পাঠানো হচ্ছে..."
                 )
                 val res = withContext(Dispatchers.IO) {
-                    val action = if (category == IrApplianceCategory.CAMERA) "shutter" else "power"
                     engine.sendButtonCommand(category, c.brandId, action, codeSet = c.codeSet)
                 }
                 _irLastResult.value = res
                 if (!res.success) {
                     _irScanState.value = _irScanState.value.copy(
                         isScanning = false,
+                        isPaused = false,
                         statusText = res.message
                     )
                     _statusMessage.value = res.message
                     return@launch
                 }
-                delay(1800L)
+                delay(1600L)
+                idx++
             }
             _irScanState.value = _irScanState.value.copy(
                 isScanning = false,
-                statusText = "Finished scanning ${candidates.size} code sets."
+                isPaused = false,
+                statusText = "সব ${candidates.size}টি সিগন্যাল টেস্ট শেষ হয়েছে। আবার চেষ্টা করুন।"
             )
         }
+    }
+
+    fun togglePauseIrAutoScan() {
+        val cur = _irScanState.value
+        if (!cur.isScanning) return
+        val nextPaused = !cur.isPaused
+        _irScanState.value = cur.copy(
+            isPaused = nextPaused,
+            statusText = if (nextPaused) {
+                "পজ করা হয়েছে (${cur.currentBrandName} • Code #${cur.currentCodeSet})"
+            } else {
+                "আবার চালু হচ্ছে..."
+            }
+        )
+    }
+
+    fun stepIrAutoScan(delta: Int) {
+        val cur = _irScanState.value
+        val engine = irEngine ?: return
+        val candidates = engine.getAutoScanCandidates(cur.category)
+        if (candidates.isEmpty()) return
+        val currentIdx = (cur.stepIndex - 1).coerceIn(0, candidates.lastIndex)
+        val nextIdx = (currentIdx + delta).coerceIn(0, candidates.lastIndex)
+        startIrAutoScan(
+            category = cur.category,
+            isDeviceCurrentlyOn = cur.isDeviceCurrentlyOn,
+            startIndex = nextIdx
+        )
     }
 
     fun stopIrAutoScan(matched: Boolean = false) {
         irScanJob?.cancel()
         irScanJob = null
         val cur = _irScanState.value
-        val msg = if (matched && cur.currentBrandName.isNotBlank()) {
-            "Locked in ${cur.currentBrandName} • Code #${cur.currentCodeSet}!"
-        } else {
-            "Auto-scan stopped."
+        if (matched && cur.currentBrandId.isNotBlank()) {
+            irEngine?.savePreferredProfile(cur.category, cur.currentBrandId, cur.currentCodeSet)
         }
-        _irScanState.value = cur.copy(isScanning = false, statusText = msg)
+        val msg = if (matched && cur.currentBrandName.isNotBlank()) {
+            "ম্যাচ ও সেভ হয়েছে: ${cur.currentBrandName} • Code #${cur.currentCodeSet}!"
+        } else {
+            "অটো স্ক্যান বন্ধ করা হয়েছে।"
+        }
+        _irScanState.value = cur.copy(
+            isScanning = false,
+            isPaused = false,
+            statusText = msg,
+            lastMatchedBrandId = if (matched) cur.currentBrandId else cur.lastMatchedBrandId,
+            lastMatchedBrandName = if (matched) cur.currentBrandName else cur.lastMatchedBrandName,
+            lastMatchedCodeSet = if (matched) cur.currentCodeSet else cur.lastMatchedCodeSet
+        )
         _statusMessage.value = msg
     }
 

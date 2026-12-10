@@ -244,6 +244,24 @@ class MyraMainViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             _batteryPercent.value = systemControl.readBatteryPercent()
         }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val currentPrefs = settingsStore.preferences.first()
+                if (!currentPrefs.forceOfflineMode &&
+                    currentPrefs.githubRepo.isNotBlank() &&
+                    connectivityObserver.checkCurrentConnectivity()
+                ) {
+                    gitHubUpdateService.checkForUpdates(
+                        repoInput = currentPrefs.githubRepo,
+                        token = currentPrefs.githubToken,
+                        installedVersionName = BuildConfig.VERSION_NAME,
+                        installedVersionCode = BuildConfig.VERSION_CODE
+                    ).onSuccess { status ->
+                        _gitHubUpdateStatus.value = status
+                    }
+                }
+            }
+        }
         if (repository == null) {
             viewModelScope.launch {
                 if (!settingsStore.isBnDefaultMigratedV3()) {

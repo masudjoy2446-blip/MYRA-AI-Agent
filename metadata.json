@@ -1,0 +1,6 @@
+{
+  "name": "MYRA",
+  "description": "Futuristic AI assistant with real-time voice conversations, multimodal vision, screen analysis, Android automation, file management, and website generation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

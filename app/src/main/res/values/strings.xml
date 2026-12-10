@@ -1,0 +1,21 @@
+<resources>
+    <string name="app_name">MYRA</string>
+    <string name="accessibility_service_label">MYRA Screen &amp; Automation</string>
+    <string name="accessibility_service_description">Allows MYRA to read visible UI text on your screen for OCR, window detection, and user-initiated navigation commands when enabled.</string>
+    <string name="auth_tagline">Multimodal Neural Assistant</string>
+    <string name="auth_subtitle">Sign in with Google to sync your AI memory, automation workflows, conversations, and generated web projects.</string>
+    <string name="sign_in_google">Sign in with Google</string>
+    <string name="sign_out">Sign Out</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_chat">Chat</string>
+    <string name="nav_history">History</string>
+    <string name="nav_settings">Settings</string>
+    <string name="notification_listener_label">MYRA Smart Notification Reader</string>
+    <string name="widget_label">MYRA Quick Voice &amp; Scenes</string>
+    <string name="widget_description">Launch MYRA Voice, IR Remote, or one-tap Sleep &amp; Movie Scenes from your home screen.</string>
+    <string name="widget_status_ready">Ready</string>
+    <string name="widget_action_voice">Voice</string>
+    <string name="widget_action_ir">IR</string>
+    <string name="widget_action_sleep">Sleep</string>
+    <string name="widget_action_movie">Movie</string>
+</resources>

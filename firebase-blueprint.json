@@ -1,0 +1,175 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated MYRA user profile and model preferences.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the user." },
+        "displayName": { "type": "string", "description": "User display name." },
+        "email": { "type": "string", "description": "Optional user email address." },
+        "preferredModel": { "type": "string", "description": "Preferred AI model identifier." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": ["userId", "displayName", "preferredModel", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Context-aware conversation message between the user and MYRA.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "role": { "type": "string", "enum": ["user", "assistant"], "description": "Message speaker role." },
+        "content": { "type": "string", "description": "Message text payload." },
+        "mode": { "type": "string", "enum": ["chat", "voice", "research", "vision", "screen", "openrouter"], "description": "Assistant interaction mode." },
+        "modelUsed": { "type": "string", "description": "Model identifier used for this message." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": ["userId", "role", "content", "mode", "modelUsed", "createdAt", "updatedAt"]
+    },
+    "AiMemory": {
+      "title": "AiMemory",
+      "description": "Long-term persistent memory item for context-aware responses.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "title": { "type": "string", "description": "Short memory title." },
+        "content": { "type": "string", "description": "Memory content remembered by MYRA." },
+        "category": { "type": "string", "enum": ["preference", "fact", "project", "contact", "routine"], "description": "Memory classification." },
+        "pinned": { "type": "boolean", "description": "Whether the memory is pinned into every prompt." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": ["userId", "title", "content", "category", "pinned", "createdAt", "updatedAt"]
+    },
+    "AutomationWorkflow": {
+      "title": "AutomationWorkflow",
+      "description": "User-defined Android automation and scheduled task workflow.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "name": { "type": "string", "description": "Workflow display name." },
+        "triggerType": { "type": "string", "enum": ["manual", "voice", "scheduled"], "description": "Workflow trigger mechanism." },
+        "voicePhrase": { "type": "string", "description": "Optional voice phrase trigger." },
+        "scheduleTime": { "type": "string", "description": "Optional HH:mm schedule label." },
+        "actionType": { "type": "string", "enum": ["open_app", "close_app", "youtube_play", "set_volume", "ai_briefing", "web_search", "whatsapp_draft"], "description": "Action executed by the workflow." },
+        "actionParam": { "type": "string", "description": "Parameter for the workflow action." },
+        "enabled": { "type": "boolean", "description": "Whether the workflow is active." },
+        "runCount": { "type": "integer", "description": "Total executions count." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": ["userId", "name", "triggerType", "voicePhrase", "scheduleTime", "actionType", "actionParam", "enabled", "runCount", "createdAt", "updatedAt"]
+    },
+    "GeneratedWebsite": {
+      "title": "GeneratedWebsite",
+      "description": "Website generation studio project with HTML, CSS, JS, and deployment guide.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "title": { "type": "string", "description": "Website project title." },
+        "prompt": { "type": "string", "description": "Original prompt used to generate the website." },
+        "htmlCode": { "type": "string", "description": "Generated HTML document." },
+        "cssCode": { "type": "string", "description": "Generated CSS stylesheet." },
+        "jsCode": { "type": "string", "description": "Generated JavaScript code." },
+        "deployGuide": { "type": "string", "description": "Publishing and deployment checklist." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": ["userId", "title", "prompt", "htmlCode", "cssCode", "jsCode", "deployGuide", "createdAt", "updatedAt"]
+    },
+    "PersonalProfileVault": {
+      "title": "PersonalProfileVault",
+      "description": "Cloud backup of the user's personal JSON profile, birthday, daily routines, food, medicine, and preferences.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "fullName": { "type": "string", "description": "User full name." },
+        "nickname": { "type": "string", "description": "Preferred nickname." },
+        "dateOfBirth": { "type": "string", "description": "Date of birth." },
+        "morningRoutine": { "type": "string", "description": "Morning routine." },
+        "afternoonRoutine": { "type": "string", "description": "Afternoon routine." },
+        "nightRoutine": { "type": "string", "description": "Night routine." },
+        "foodRoutine": { "type": "string", "description": "Food and meal routine." },
+        "medicineRoutine": { "type": "string", "description": "Medicine routine." },
+        "likes": { "type": "string", "description": "User likes and favorites." },
+        "dislikes": { "type": "string", "description": "User dislikes." },
+        "extraNotes": { "type": "string", "description": "Additional personal notes." },
+        "updatedAtMs": { "type": "integer", "description": "Client epoch millis for offline/cloud conflict resolution." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": [
+        "userId", "fullName", "nickname", "dateOfBirth", "morningRoutine",
+        "afternoonRoutine", "nightRoutine", "foodRoutine", "medicineRoutine",
+        "likes", "dislikes", "extraNotes", "updatedAtMs", "createdAt", "updatedAt"
+      ]
+    },
+    "AssistantConfigVault": {
+      "title": "AssistantConfigVault",
+      "description": "Cloud backup of the user's assistant preferences, personality, voice configuration, and API keys.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "assistantName": { "type": "string", "description": "Assistant display name and wake word." },
+        "personalityId": { "type": "string", "description": "Selected personality preset ID." },
+        "customPersonalityPrompt": { "type": "string", "description": "Custom personality directive." },
+        "responseStyle": { "type": "string", "enum": ["Concise", "Balanced", "Detailed"], "description": "Preferred response verbosity." },
+        "voicePreset": { "type": "string", "description": "Voice preset name." },
+        "voiceVolumePercent": { "type": "integer", "description": "Preferred voice volume percentage (0-100)." },
+        "selectedEngineId": { "type": "string", "description": "Preferred AI engine identifier." },
+        "openRouterApiKey": { "type": "string", "description": "User-saved OpenRouter API key." },
+        "openRouterModel": { "type": "string", "description": "Preferred OpenRouter model slug." },
+        "groqApiKeys": { "type": "string", "description": "Comma-separated Groq API keys." },
+        "geminiApiKey": { "type": "string", "description": "User-saved Gemini API key." },
+        "elevenLabsApiKey": { "type": "string", "description": "User-saved ElevenLabs API key." },
+        "voiceLanguageTag": { "type": "string", "description": "BCP-47 voice language tag." },
+        "autoSpeakReplies": { "type": "boolean", "description": "Whether assistant speaks replies automatically." },
+        "wakeWordEnabled": { "type": "boolean", "description": "Whether hands-free wake word loop is enabled." },
+        "speechRate": { "type": "number", "description": "TTS speech rate." },
+        "darkTheme": { "type": "boolean", "description": "Whether dark theme is enabled." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": [
+        "userId", "assistantName", "personalityId", "customPersonalityPrompt",
+        "responseStyle", "voicePreset", "voiceVolumePercent", "selectedEngineId",
+        "openRouterApiKey", "openRouterModel", "groqApiKeys", "geminiApiKey",
+        "elevenLabsApiKey", "voiceLanguageTag", "autoSpeakReplies",
+        "wakeWordEnabled", "speechRate", "darkTheme", "createdAt", "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Authenticated user profile document."
+    },
+    "/users/{userId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "User's persistent conversation history with MYRA."
+    },
+    "/users/{userId}/memories/{memoryId}": {
+      "schema": { "$ref": "#/entities/AiMemory" },
+      "description": "User's AI long-term memory items."
+    },
+    "/users/{userId}/workflows/{workflowId}": {
+      "schema": { "$ref": "#/entities/AutomationWorkflow" },
+      "description": "User's saved Android automation workflows."
+    },
+    "/users/{userId}/websites/{siteId}": {
+      "schema": { "$ref": "#/entities/GeneratedWebsite" },
+      "description": "User's generated website studio projects."
+    },
+    "/users/{userId}/vault/personal_profile": {
+      "schema": { "$ref": "#/entities/PersonalProfileVault" },
+      "description": "User's cloud-synced personal profile JSON and daily routines."
+    },
+    "/users/{userId}/vault/assistant_config": {
+      "schema": { "$ref": "#/entities/AssistantConfigVault" },
+      "description": "User's cloud-synced assistant settings and API keys."
+    }
+  }
+}

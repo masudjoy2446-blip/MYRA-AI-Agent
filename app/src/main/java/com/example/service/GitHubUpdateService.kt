@@ -76,41 +76,35 @@ class GitHubUpdateService {
                 )
             }
             if (repoResp.code == 401) {
-                return@withContext Result.failure(
-                    IllegalStateException("GitHub Token সঠিক নয় (401)। অনুগ্রহ করে সঠিক Token দিন।")
+                val webFallback = checkPublicWebFallback(
+                    repoSlug = repoSlug,
+                    installedVersionName = installedVersionName,
+                    installedVersionCode = installedVersionCode
                 )
-            }
-            if (repoResp.code == 403) {
-                // Public repos hit unauthenticated 60/hr IP rate limit on api.github.com;
-                // bypass via github.com public web/Atom endpoints so users never get blocked!
-                if (cleanToken.isBlank()) {
-                    val webFallback = checkPublicWebFallback(
-                        repoSlug = repoSlug,
-                        installedVersionName = installedVersionName,
-                        installedVersionCode = installedVersionCode
-                    )
-                    if (webFallback != null) {
-                        return@withContext Result.success(webFallback)
-                    }
+                if (webFallback != null) {
+                    return@withContext Result.success(webFallback)
                 }
                 return@withContext Result.failure(
-                    IllegalStateException("GitHub API সীমা সাময়িকভাবে পূর্ণ হয়েছে (403)। কিছুক্ষণ পর চেষ্টা করুন অথবা একটি GitHub Token দিন।")
+                    IllegalStateException("GitHub Token সঠিক নয় (401)। Public রিপো হলে Token খালি রেখে আবার চেষ্টা করুন।")
                 )
             }
-            if (repoResp.code !in 200..299 || repoResp.body.isNullOrBlank()) {
-                if (cleanToken.isBlank()) {
-                    val webFallback = checkPublicWebFallback(
-                        repoSlug = repoSlug,
-                        installedVersionName = installedVersionName,
-                        installedVersionCode = installedVersionCode
-                    )
-                    if (webFallback != null) {
-                        return@withContext Result.success(webFallback)
-                    }
-                }
-                return@withContext Result.failure(
-                    IllegalStateException("GitHub সার্ভার থেকে সাড়া পাওয়া যায়নি (HTTP ${repoResp.code})।")
+            if (repoResp.code == 403 || repoResp.code !in 200..299 || repoResp.body.isNullOrBlank()) {
+                // Public repos hit unauthenticated 60/hr IP rate limit on api.github.com (especially on mobile 4G+ IPs);
+                // bypass via github.com public web/Atom endpoints so users are never blocked!
+                val webFallback = checkPublicWebFallback(
+                    repoSlug = repoSlug,
+                    installedVersionName = installedVersionName,
+                    installedVersionCode = installedVersionCode
                 )
+                if (webFallback != null) {
+                    return@withContext Result.success(webFallback)
+                }
+                val msg = if (repoResp.code == 403) {
+                    "GitHub API সীমা সাময়িকভাবে পূর্ণ হয়েছে (403)। নিচের Releases বাটনে চাপুন অথবা একটি GitHub Token দিন।"
+                } else {
+                    "GitHub সার্ভার থেকে সাড়া পাওয়া যায়নি (HTTP ${repoResp.code})।"
+                }
+                return@withContext Result.failure(IllegalStateException(msg))
             }
 
             val repoJson = JSONObject(repoResp.body)
@@ -187,7 +181,7 @@ class GitHubUpdateService {
             }
 
             // If API sub-calls hit rate limit partway through, supplement from public web
-            if (latestTag == null || (commitShaShort == null && cleanToken.isBlank())) {
+            if (latestTag == null || commitShaShort == null || apkDownloadUrl == null) {
                 val webExtra = checkPublicWebFallback(
                     repoSlug = repoSlug,
                     installedVersionName = installedVersionName,
@@ -202,6 +196,8 @@ class GitHubUpdateService {
                     if (latestTag == null && webExtra.latestTagName != null) {
                         latestTag = webExtra.latestTagName
                         releaseHtmlUrl = webExtra.releaseHtmlUrl
+                    }
+                    if (apkDownloadUrl == null && webExtra.apkDownloadUrl != null) {
                         apkName = webExtra.apkAssetName
                         apkDownloadUrl = webExtra.apkDownloadUrl
                     }
@@ -284,7 +280,6 @@ class GitHubUpdateService {
                 commitAtom = getWeb("https://github.com/$repoSlug/commits/master.atom")
             }
             if (commitAtom.code !in 200..299 || commitAtom.body.isNullOrBlank()) {
-                // Verify repo home page in case of empty repo or custom default branch
                 val homeResp = getWeb("https://github.com/$repoSlug")
                 if (homeResp.code !in 200..299) return null
             }
@@ -308,7 +303,7 @@ class GitHubUpdateService {
             var releaseHtmlUrl: String? = null
             val req = Request.Builder()
                 .url("https://github.com/$repoSlug/releases/latest")
-                .header("User-Agent", "MYRA-Android-Updater")
+                .header("User-Agent", WEB_USER_AGENT)
                 .build()
             noRedirectClient.newCall(req).execute().use { resp ->
                 val loc = resp.header("Location").orEmpty()
@@ -345,6 +340,27 @@ class GitHubUpdateService {
                 if (!href.isNullOrBlank()) {
                     apkDownloadUrl = if (href.startsWith("http")) href else "https://github.com$href"
                     apkName = href.substringAfterLast('/')
+                }
+            }
+
+            // 3rd fallback: scrape /releases HTML directly if tag or APK asset is still missing
+            if (latestTag == null || apkDownloadUrl == null) {
+                val relHtml = getWeb("https://github.com/$repoSlug/releases").body.orEmpty()
+                if (latestTag == null) {
+                    val tagMatch = Regex("/$repoSlug/releases/tag/([^\"?#\\s]+)", RegexOption.IGNORE_CASE).find(relHtml)
+                    val encodedTag = tagMatch?.groupValues?.getOrNull(1)
+                    if (!encodedTag.isNullOrBlank()) {
+                        latestTag = runCatching { URLDecoder.decode(encodedTag, "UTF-8") }.getOrDefault(encodedTag)
+                        releaseHtmlUrl = "https://github.com/$repoSlug/releases/tag/$encodedTag"
+                    }
+                }
+                if (apkDownloadUrl == null) {
+                    val apkHref = Regex("href=\"([^\"]*?/releases/download/[^\"]*?\\.apk)\"", RegexOption.IGNORE_CASE)
+                        .find(relHtml)?.groupValues?.getOrNull(1)
+                    if (!apkHref.isNullOrBlank()) {
+                        apkDownloadUrl = if (apkHref.startsWith("http")) apkHref else "https://github.com$apkHref"
+                        apkName = apkHref.substringAfterLast('/')
+                    }
                 }
             }
 
@@ -398,7 +414,7 @@ class GitHubUpdateService {
             .url(url)
             .header("Accept", "application/vnd.github+json")
             .header("X-GitHub-Api-Version", "2022-11-28")
-            .header("User-Agent", "MYRA-Android-Updater")
+            .header("User-Agent", WEB_USER_AGENT)
         if (token.isNotBlank()) {
             builder.header("Authorization", "Bearer $token")
         }
@@ -413,7 +429,7 @@ class GitHubUpdateService {
     private fun getWeb(url: String): HttpResponseSnapshot {
         val req = Request.Builder()
             .url(url)
-            .header("User-Agent", "MYRA-Android-Updater")
+            .header("User-Agent", WEB_USER_AGENT)
             .build()
         client.newCall(req).execute().use { resp ->
             return HttpResponseSnapshot(
@@ -424,6 +440,8 @@ class GitHubUpdateService {
     }
 
     companion object {
+        private const val WEB_USER_AGENT = "Mozilla/5.0 (Linux; Android 14) MYRA-Updater/1.0"
+
         fun parseRepoSlug(rawInput: String): Pair<String, String>? {
             var cleaned = rawInput.trim()
             if (cleaned.isBlank()) return null

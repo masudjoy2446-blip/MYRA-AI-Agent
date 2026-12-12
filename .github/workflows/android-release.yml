@@ -25,16 +25,14 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Set up Android SDK & Accept Licenses
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Accept Android SDK Licenses
         run: |
           SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          if [ ! -d "$SDK_DIR" ]; then
-            SDK_DIR="$HOME/android-sdk"
-            mkdir -p "$SDK_DIR"
-          elif [ ! -w "$SDK_DIR" ]; then
-            sudo chown -R "$(whoami)" "$SDK_DIR" || true
-          fi
-          mkdir -p "$SDK_DIR/licenses"
+          sudo mkdir -p "$SDK_DIR/licenses" "$SDK_DIR/platforms" "$SDK_DIR/build-tools" || mkdir -p "$SDK_DIR/licenses"
+          sudo chmod -R a+rwX "$SDK_DIR/licenses" "$SDK_DIR/platforms" "$SDK_DIR/build-tools" || true
           printf "\n24333f8a63b6825ea9c5514f83c2829b004d1fee\n8933bad161af4178b1185d1a37fbf41ea5269c55\nd56f5187479451eabf01fb78af6dfcb131a6481e" > "$SDK_DIR/licenses/android-sdk-license"
           printf "\n84831b9409646a918e30573bab4c9c91346d8abd\n504667f4c0de7af1a06de9f4b1727b84351f2910" > "$SDK_DIR/licenses/android-sdk-preview-license"
           printf "\n601085b94cd77f0b54ff86406957099ebe79c4d6" > "$SDK_DIR/licenses/android-googletv-license"
@@ -42,14 +40,7 @@ jobs:
           printf "\nd975f751698a77b662f1254ddbeed3901e976f5a" > "$SDK_DIR/licenses/intel-android-extra-license"
           echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
-          CMDLINE_BIN="$(find "$SDK_DIR/cmdline-tools" -maxdepth 2 -type d -name bin 2>/dev/null | head -n 1)"
-          if [ -n "$CMDLINE_BIN" ]; then
-            echo "$CMDLINE_BIN" >> "$GITHUB_PATH"
-            yes | "$CMDLINE_BIN/sdkmanager" --licenses >/dev/null 2>&1 || true
-          fi
-          if [ -d "$SDK_DIR/platform-tools" ]; then
-            echo "$SDK_DIR/platform-tools" >> "$GITHUB_PATH"
-          fi
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4

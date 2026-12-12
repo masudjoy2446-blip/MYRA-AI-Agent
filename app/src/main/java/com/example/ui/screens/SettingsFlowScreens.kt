@@ -2735,12 +2735,43 @@ fun GitHubAppUpdateScreen(
                     color = MaterialTheme.colorScheme.error.copy(alpha = 0.14f),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.4f))
                 ) {
-                    Text(
-                        text = updateError.orEmpty(),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.padding(14.dp)
-                    )
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = updateError.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                        if (parsedSlug != null) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = { openExternalUrl("https://github.com/$parsedSlug/releases") },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("github_error_open_releases_button"),
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Text("Releases খুলুন")
+                                }
+                                OutlinedButton(
+                                    onClick = { openExternalUrl("https://github.com/settings/tokens/new?scopes=public_repo&description=MYRA-Updater") },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("github_error_create_token_button"),
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Text("Token তৈরি করুন")
+                                }
+                            }
+                        }
+                    }
                 }
             }
 

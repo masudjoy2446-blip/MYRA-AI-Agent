@@ -470,8 +470,17 @@ class PcHidController private constructor(context: Context) {
     @SuppressLint("MissingPermission")
     private fun connectHostApi28(hid: BluetoothHidDevice, address: String): String {
         return try {
-            val target = bluetoothAdapter?.bondedDevices?.firstOrNull { it.address == address }
-                ?: return "Device not paired yet — scan and pair first."
+            val bondedTarget = bluetoothAdapter?.bondedDevices?.firstOrNull { it.address == address }
+            val target = bondedTarget ?: try {
+                bluetoothAdapter?.getRemoteDevice(address)
+            } catch (_: Exception) {
+                null
+            } ?: return "Invalid Bluetooth device address."
+            val isBonded = bondedTarget != null || try {
+                target.bondState == BluetoothDevice.BOND_BONDED
+            } catch (_: SecurityException) {
+                false
+            }
             val name = target.name ?: address
             val (_, category) = classifyHostDevice(target)
             if (category == "audio") {
@@ -483,22 +492,30 @@ class PcHidController private constructor(context: Context) {
             connectTimeoutJob?.cancel()
             val ok = hid.connect(target)
             if (ok) {
-                val msg = "Connecting BT Remote to $name..."
+                val msg = if (isBonded) {
+                    "Connecting BT Remote to $name..."
+                } else {
+                    "পেয়ার ছাড়াই $name-এ HID রিমোট ফোর্স কানেক্ট চেষ্টা করছি..."
+                }
                 _state.update { it.copy(connectingHostAddress = address, statusNote = msg) }
                 connectTimeoutJob = ioScope.launch {
                     delay(7000L)
                     if (_state.value.connectingHostAddress == address && connectedHost?.address != address) {
                         val timeoutNote = when (category) {
-                            "phone" -> "$name didn't accept HID Remote directly. Turn ON 'Input device' in $name's Bluetooth menu or tap 'Link MYRA'."
-                            "tv" -> "$name didn't respond to HID Remote. Check $name's screen for an Input prompt or connect from TV Bluetooth settings."
-                            else -> "$name didn't respond in time. Pair/accept 'MYRA Universal BT Remote' from $name's Bluetooth list."
+                            "phone" -> "$name didn't accept HID Remote directly. Use 'Force' in MYRA Phone Link (পেয়ার ছাড়াই কানেক্ট হবে)!"
+                            "tv" -> "$name didn't respond to HID Remote. Check $name's screen for an Input prompt or pair once."
+                            else -> "$name didn't respond in time. Pair once or connect from $name's Bluetooth list."
                         }
                         _state.update { it.copy(connectingHostAddress = null, statusNote = timeoutNote) }
                     }
                 }
                 msg
             } else {
-                val msg = "Could not initiate HID link to $name. Open $name's Bluetooth menu and connect to this phone."
+                val msg = if (!isBonded) {
+                    "Android সিস্টেম পেয়ার ছাড়া PC/TV Keyboard-Mouse HID ($name) ব্লক করেছে — প্রথমবার শুধু ১ বার 'Pair' চাপুন (২টি ফোনে MYRA লিংক বা Wi-Fi-তে পেয়ার লাগে না)।"
+                } else {
+                    "Could not initiate HID link to $name. Open $name's Bluetooth menu and connect to this phone."
+                }
                 _state.update { it.copy(connectingHostAddress = null, statusNote = msg) }
                 msg
             }

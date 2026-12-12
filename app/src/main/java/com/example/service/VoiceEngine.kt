@@ -194,6 +194,17 @@ class VoiceEngine(private val context: Context) {
         MyraVoiceService.onStopRequested = {
             stopListening()
         }
+        MyraVoiceService.onToggleMuteRequested = {
+            toggleMute()
+        }
+        MyraVoiceService.onInterruptRequested = {
+            interruptSpeakingForUser(notifyListener = true)
+            if (_isMuted.value) {
+                setMuted(false)
+            } else {
+                resumeListeningIfSessionActive()
+            }
+        }
     }
 
     fun setOnBargeInListener(listener: (() -> Unit)?) {
@@ -231,7 +242,11 @@ class VoiceEngine(private val context: Context) {
                             _status.value = VoiceStatus.SPEAKING
                             _rmsLevel.value = 0.65f
                             if (_isSessionActive.value) {
-                                MyraVoiceService.startOrUpdate(appContext, "Speaking & listening...")
+                                MyraVoiceService.startOrUpdate(
+                                    appContext,
+                                    "কথা বলছি ও শুনছি...",
+                                    isMuted = _isMuted.value
+                                )
                                 ensureListeningDuringSpeech()
                             }
                         }
@@ -270,7 +285,11 @@ class VoiceEngine(private val context: Context) {
                 _status.value = if (wakeModeActive) VoiceStatus.WAKE_STANDBY else VoiceStatus.LISTENING
                 if (!_isMuted.value) {
                     if (_isSessionActive.value) {
-                        MyraVoiceService.startOrUpdate(appContext, "I'm listening...")
+                        MyraVoiceService.startOrUpdate(
+                            appContext,
+                            "আমি শুনছি...",
+                            isMuted = _isMuted.value
+                        )
                     }
                     // If continuous AudioRecord VAD is active, it NEVER stops or restarts -> 0 beeps!
                     if (!vadLoopActive.get()) {
@@ -388,6 +407,15 @@ class VoiceEngine(private val context: Context) {
         _errorMessage.value = null
     }
 
+    fun publishRecognizedTranscript(text: String) {
+        val clean = text.trim()
+        if (clean.isNotBlank()) {
+            mainHandler.post {
+                _partialTranscript.value = clean
+            }
+        }
+    }
+
     fun toggleMute() {
         setMuted(!_isMuted.value)
     }
@@ -402,7 +430,7 @@ class VoiceEngine(private val context: Context) {
                 _isMicListeningNow.value = false
                 _isUserSpeaking.value = false
                 if (_isSessionActive.value) {
-                    MyraVoiceService.startOrUpdate(appContext, "Microphone muted")
+                    MyraVoiceService.startOrUpdate(appContext, "মাইক্রোফোন মিউট করা আছে", isMuted = true)
                 }
             } else if (_isSessionActive.value && (continuousModeActive || wakeModeActive)) {
                 _status.value = when {
@@ -412,7 +440,8 @@ class VoiceEngine(private val context: Context) {
                 }
                 MyraVoiceService.startOrUpdate(
                     appContext,
-                    if (isAiSpeaking) "Speaking & listening..." else "I'm listening..."
+                    if (isAiSpeaking) "কথা বলছি ও শুনছি..." else "আমি শুনছি...",
+                    isMuted = false
                 )
                 resumeListeningEngineIfNeeded(delayMs = 0L)
             }
@@ -957,7 +986,11 @@ class VoiceEngine(private val context: Context) {
                 _status.value = VoiceStatus.SPEAKING
                 _rmsLevel.value = 0.68f
                 if (_isSessionActive.value) {
-                    MyraVoiceService.startOrUpdate(appContext, "Speaking & listening...")
+                    MyraVoiceService.startOrUpdate(
+                        appContext,
+                        "কথা বলছি ও শুনছি...",
+                        isMuted = _isMuted.value
+                    )
                     ensureListeningDuringSpeech()
                 }
             }
@@ -1117,7 +1150,11 @@ class VoiceEngine(private val context: Context) {
             _status.value = VoiceStatus.SPEAKING
             _rmsLevel.value = 0.65f
             if (_isSessionActive.value && !_isMuted.value) {
-                MyraVoiceService.startOrUpdate(appContext, "Speaking & listening...")
+                MyraVoiceService.startOrUpdate(
+                    appContext,
+                    "কথা বলছি ও শুনছি...",
+                    isMuted = false
+                )
                 ensureListeningDuringSpeech()
             }
         }
@@ -1200,7 +1237,7 @@ class VoiceEngine(private val context: Context) {
             if (continuousModeActive || wakeModeActive) {
                 _status.value = if (wakeModeActive) VoiceStatus.WAKE_STANDBY else VoiceStatus.LISTENING
                 if (_isSessionActive.value && !_isMuted.value) {
-                    MyraVoiceService.startOrUpdate(appContext, "I'm listening...")
+                    MyraVoiceService.startOrUpdate(appContext, "আমি শুনছি...", isMuted = false)
                 }
             } else {
                 _status.value = VoiceStatus.IDLE
@@ -1256,10 +1293,11 @@ class VoiceEngine(private val context: Context) {
         MyraVoiceService.startOrUpdate(
             appContext,
             when {
-                isAiSpeaking -> "Speaking & listening..."
-                wakeWordLoop -> "Say \"Hey $currentAssistantName\"..."
-                else -> "I'm listening across apps..."
-            }
+                isAiSpeaking -> "কথা বলছি ও শুনছি..."
+                wakeWordLoop -> "\"Hey $currentAssistantName\" বলুন..."
+                else -> "অন্য অ্যাপেও আমি শুনছি..."
+            },
+            isMuted = false
         )
 
         resumeListeningEngineIfNeeded(delayMs = 0L)
@@ -1523,7 +1561,7 @@ class VoiceEngine(private val context: Context) {
                         }
 
                         val endByPause = silenceMsAfterSpeech >= END_SILENCE_MS
-                        val endByWeakTail = (nowMs - lastStrongSpeechAtMs >= 1050L) && activeSpeechMs >= MIN_ACTIVE_SPEECH_MS
+                        val endByWeakTail = (nowMs - lastStrongSpeechAtMs >= 780L) && activeSpeechMs >= MIN_ACTIVE_SPEECH_MS
                         val endByMaxLen = utteranceSamples.size >= MAX_UTTERANCE_SAMPLES
 
                         if (endByPause || endByWeakTail || endByMaxLen) {
@@ -1538,7 +1576,7 @@ class VoiceEngine(private val context: Context) {
                                 peakUtteranceAmp >= minPeakRequired
 
                             if (wasRealSpeech && utteranceSamples.isNotEmpty()) {
-                                val trimTailSamples = ((silenceMsAfterSpeech - 140L).coerceAtLeast(0L) * sampleRate / 1000L).toInt()
+                                val trimTailSamples = ((silenceMsAfterSpeech - 110L).coerceAtLeast(0L) * sampleRate / 1000L).toInt()
                                 val keepCount = (utteranceSamples.size - trimTailSamples).coerceAtLeast(
                                     minOf(utteranceSamples.size, sampleRate / 3)
                                 )
@@ -1556,7 +1594,7 @@ class VoiceEngine(private val context: Context) {
                         pushPreRoll(preRollRing, frameCopy)
 
                         // Guard against room reverb / speaker tail immediately after AI finishes speaking
-                        val tailCooldownMs = if (isHeadsetConnected()) 95L else 160L
+                        val tailCooldownMs = if (isHeadsetConnected()) 75L else 130L
                         val inEchoTailCooldown = (nowMs - lastAiSpeechEndedAtMs) < tailCooldownMs
 
                         if (!inEchoTailCooldown && avgAmp > onsetThreshold) {
@@ -1996,7 +2034,8 @@ class VoiceEngine(private val context: Context) {
                 if (_isSessionActive.value) {
                     MyraVoiceService.startOrUpdate(
                         appContext,
-                        if (wakeModeActive) "Waiting for Hey $currentAssistantName..." else "I'm listening..."
+                        if (wakeModeActive) "\"Hey $currentAssistantName\" বলুন..." else "আমি শুনছি...",
+                        isMuted = _isMuted.value
                     )
                 }
             }
@@ -2296,6 +2335,8 @@ class VoiceEngine(private val context: Context) {
         stopVadLoop()
         _isMicListeningNow.value = false
         MyraVoiceService.onStopRequested = null
+        MyraVoiceService.onToggleMuteRequested = null
+        MyraVoiceService.onInterruptRequested = null
         MyraVoiceService.stop(appContext)
         mainHandler.post {
             cancelPendingRestart()
@@ -2317,8 +2358,8 @@ class VoiceEngine(private val context: Context) {
         private const val SAMPLE_RATE_HZ = 16000
         private const val FRAME_SAMPLES = 640 // 40ms @ 16kHz
         private const val PRE_ROLL_FRAMES = 12 // ~480ms circular pre-roll
-        private const val END_SILENCE_MS = 580L
-        private const val MIN_ACTIVE_SPEECH_MS = 200L
+        private const val END_SILENCE_MS = 450L
+        private const val MIN_ACTIVE_SPEECH_MS = 180L
         private const val MAX_UTTERANCE_SAMPLES = SAMPLE_RATE_HZ * 15
 
         @Volatile
@@ -2337,9 +2378,10 @@ class VoiceEngine(private val context: Context) {
                 .replace(Regex("(?m)^\\s*[\\p{L}\\p{N}_ ]{1,24}:\\s+"), "")
                 .replace(Regex("(?m)^\\s*[-*•⚡]+\\s+"), ", ")
                 .replace(Regex("(?m)^\\s*\\d+\\.\\s+"), ", ")
+                .replace(Regex("\\s+/\\s+"), ", ")
                 .replace(Regex("[\\uD83C-\\uDBFF\\uDC00-\\uDFFF]+"), " ")
                 .replace(Regex("[\\u2600-\\u27BF\\uFE0F]"), " ")
-                .replace(Regex("[*#`_~|<>⚡•]"), " ")
+                .replace(Regex("[*#`_~|<>⚡•\\[\\](){}]"), " ")
                 .replace(Regex("\\s*([।.!?])\\s*"), "$1 ")
                 .replace(Regex("\\.{2,}"), ".")
                 .replace(Regex(",\\s*,"), ",")

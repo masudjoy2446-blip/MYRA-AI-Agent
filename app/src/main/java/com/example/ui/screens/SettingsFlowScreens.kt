@@ -133,6 +133,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.BuildConfig
 import com.example.R
 import com.example.core.AiEngine
+import com.example.core.OPENROUTER_PRESET_MODELS
 import com.example.core.PersonalityPreset
 import com.example.core.RESPONSE_STYLE_OPTIONS
 import com.example.core.VOICE_PRESET_CATALOG
@@ -569,12 +570,14 @@ fun ConnectionsScreen(
     val actionBanner by viewModel.actionBanner.collectAsStateWithLifecycle()
     val errorBanner by viewModel.errorBanner.collectAsStateWithLifecycle()
     val isTestingGroqKey by viewModel.isTestingGroqKey.collectAsStateWithLifecycle()
+    val isTestingOpenRouterKey by viewModel.isTestingOpenRouterKey.collectAsStateWithLifecycle()
 
     var geminiKey by remember(prefs.geminiApiKey) { mutableStateOf(prefs.geminiApiKey) }
     var showGeminiKey by remember { mutableStateOf(false) }
     var groqKeys by remember(prefs.groqApiKeys) { mutableStateOf(prefs.groqApiKeys) }
     var showGroqKeys by remember { mutableStateOf(false) }
     var openRouterKey by remember(prefs.openRouterApiKey) { mutableStateOf(prefs.openRouterApiKey) }
+    var showOpenRouterKey by remember { mutableStateOf(false) }
     var openRouterModel by remember(prefs.openRouterModel) { mutableStateOf(prefs.openRouterModel) }
     var elevenLabsKey by remember(prefs.elevenLabsApiKey) { mutableStateOf(prefs.elevenLabsApiKey) }
 
@@ -847,41 +850,143 @@ fun ConnectionsScreen(
                 }
             }
 
-            // OpenRouter Card
+            // Mark-XXXIX-OR / OpenRouter Hybrid Card
+            val isHybridActive = prefs.selectedEngine == AiEngine.MARK_HYBRID
+            val isOpenRouterOnlyActive = prefs.selectedEngine == AiEngine.OPEN_ROUTER
             ConnectionProviderCard(
-                title = "Chat - OpenRouter (optional)",
-                subtitle = "Route chat prompts to Claude, GPT, Llama, or DeepSeek models via OpenRouter.",
-                badgeText = if (openRouterKey.isNotBlank()) "Ready" else "Optional",
-                badgeReady = openRouterKey.isNotBlank()
+                title = "Mark-XXXIX-OR — OpenRouter Hybrid",
+                subtitle = "Streaming OpenRouter LLMs (Gemini Free, Llama 3.3, DeepSeek V3, Qwen, GPT-4o Mini) paired with Gemini Voice, Live Web Grounding & Female Neural TTS.",
+                badgeText = when {
+                    isHybridActive -> "Hybrid Active"
+                    isOpenRouterOnlyActive -> "OR Active"
+                    prefs.openRouterApiKey.isNotBlank() -> "Key Ready"
+                    else -> "Recommended"
+                },
+                badgeReady = prefs.openRouterApiKey.isNotBlank() || isHybridActive
             ) {
                 OutlinedTextField(
                     value = openRouterKey,
                     onValueChange = { openRouterKey = it },
                     placeholder = { Text("sk-or-v1-...") },
-                    visualTransformation = PasswordVisualTransformation(),
+                    label = { Text("OpenRouter API key") },
+                    visualTransformation = if (showOpenRouterKey) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showOpenRouterKey = !showOpenRouterKey }) {
+                            Icon(
+                                imageVector = if (showOpenRouterKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                contentDescription = if (showOpenRouterKey) "Hide OpenRouter key" else "Show OpenRouter key"
+                            )
+                        }
+                    },
                     singleLine = true,
                     shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("openrouter_key_input")
                 )
                 Spacer(Modifier.height(8.dp))
                 OutlinedTextField(
                     value = openRouterModel,
                     onValueChange = { openRouterModel = it },
-                    label = { Text("Model Slug") },
+                    label = { Text("Model Slug (auto-failover enabled)") },
                     singleLine = true,
                     shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("openrouter_model_input")
                 )
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OPENROUTER_PRESET_MODELS.forEach { (slug, chipLabel) ->
+                        val selected = openRouterModel.trim().equals(slug, ignoreCase = true)
+                        Button(
+                            onClick = { openRouterModel = slug },
+                            shape = RoundedCornerShape(50),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (selected) VibrantViolet else MaterialTheme.colorScheme.surface,
+                                contentColor = if (selected) Color.White else MaterialTheme.colorScheme.onSurface
+                            ),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Text(chipLabel, maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
                 Spacer(Modifier.height(10.dp))
                 Button(
-                    onClick = { viewModel.saveOpenRouterConfig(openRouterKey, openRouterModel) },
+                    onClick = {
+                        viewModel.saveOpenRouterConfig(
+                            apiKey = openRouterKey,
+                            model = openRouterModel,
+                            selectEngineAfterSave = AiEngine.MARK_HYBRID,
+                            verifyConnection = true
+                        )
+                    },
+                    enabled = !isTestingOpenRouterKey,
                     shape = RoundedCornerShape(50),
                     colors = ButtonDefaults.buttonColors(containerColor = VibrantViolet),
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp)
+                        .testTag("save_openrouter_button")
                 ) {
-                    Text("Save OpenRouter key", fontWeight = FontWeight.SemiBold, color = Color.White)
+                    Text(
+                        text = if (isTestingOpenRouterKey) "Testing OpenRouter..." else "Save & Activate Mark-XXXIX Hybrid",
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White
+                    )
+                }
+                if (prefs.openRouterApiKey.isNotBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        if (!isHybridActive) {
+                            TextButton(
+                                onClick = { viewModel.selectEngine(AiEngine.MARK_HYBRID) },
+                                modifier = Modifier.testTag("use_mark_hybrid_button")
+                            ) {
+                                Text("Use Mark-XXXIX Hybrid", color = EmeraldReady)
+                            }
+                        } else {
+                            Spacer(Modifier.width(1.dp))
+                        }
+                        if (!isOpenRouterOnlyActive) {
+                            TextButton(
+                                onClick = { viewModel.selectEngine(AiEngine.OPEN_ROUTER) },
+                                modifier = Modifier.testTag("use_openrouter_only_button")
+                            ) {
+                                Text("Use OpenRouter Only", color = VibrantViolet)
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier
+                        .clickable { openExternalUrl("https://openrouter.ai/keys") }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Get a free key at OpenRouter",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = VibrantViolet
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                        contentDescription = "Open OpenRouter Keys",
+                        tint = VibrantViolet,
+                        modifier = Modifier.size(16.dp)
+                    )
                 }
             }
 

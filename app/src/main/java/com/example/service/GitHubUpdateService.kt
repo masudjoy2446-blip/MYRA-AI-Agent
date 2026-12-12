@@ -6,6 +6,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URLDecoder
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
@@ -47,6 +48,11 @@ class GitHubUpdateService {
         .readTimeout(20, TimeUnit.SECONDS)
         .build()
 
+    private val noRedirectClient = client.newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
+
     suspend fun checkForUpdates(
         repoInput: String,
         token: String,
@@ -69,12 +75,39 @@ class GitHubUpdateService {
                     IllegalStateException("রিপোজিটরি '$repoSlug' পাওয়া যায়নি। রিপোটি Private হলে GitHub Token দিন।")
                 )
             }
-            if (repoResp.code == 401 || repoResp.code == 403) {
+            if (repoResp.code == 401) {
                 return@withContext Result.failure(
-                    IllegalStateException("GitHub অ্যাক্সেস অনুমোদিত নয় (${repoResp.code})। সঠিক GitHub Token দিয়ে আবার চেষ্টা করুন।")
+                    IllegalStateException("GitHub Token সঠিক নয় (401)। অনুগ্রহ করে সঠিক Token দিন।")
+                )
+            }
+            if (repoResp.code == 403) {
+                // Public repos hit unauthenticated 60/hr IP rate limit on api.github.com;
+                // bypass via github.com public web/Atom endpoints so users never get blocked!
+                if (cleanToken.isBlank()) {
+                    val webFallback = checkPublicWebFallback(
+                        repoSlug = repoSlug,
+                        installedVersionName = installedVersionName,
+                        installedVersionCode = installedVersionCode
+                    )
+                    if (webFallback != null) {
+                        return@withContext Result.success(webFallback)
+                    }
+                }
+                return@withContext Result.failure(
+                    IllegalStateException("GitHub API সীমা সাময়িকভাবে পূর্ণ হয়েছে (403)। কিছুক্ষণ পর চেষ্টা করুন অথবা একটি GitHub Token দিন।")
                 )
             }
             if (repoResp.code !in 200..299 || repoResp.body.isNullOrBlank()) {
+                if (cleanToken.isBlank()) {
+                    val webFallback = checkPublicWebFallback(
+                        repoSlug = repoSlug,
+                        installedVersionName = installedVersionName,
+                        installedVersionCode = installedVersionCode
+                    )
+                    if (webFallback != null) {
+                        return@withContext Result.success(webFallback)
+                    }
+                }
                 return@withContext Result.failure(
                     IllegalStateException("GitHub সার্ভার থেকে সাড়া পাওয়া যায়নি (HTTP ${repoResp.code})।")
                 )
@@ -130,11 +163,11 @@ class GitHubUpdateService {
                 }
             }
 
-            val latestTag = releaseObj?.optString("tag_name")?.ifBlank { null }
+            var latestTag = releaseObj?.optString("tag_name")?.ifBlank { null }
             val releaseTitle = releaseObj?.optString("name")?.ifBlank { null }
             val releaseNotes = releaseObj?.optString("body")?.ifBlank { null }
             val releasePublishedAt = releaseObj?.optString("published_at")?.ifBlank { null }
-            val releaseHtmlUrl = releaseObj?.optString("html_url")?.ifBlank { null }
+            var releaseHtmlUrl = releaseObj?.optString("html_url")?.ifBlank { null }
 
             var apkName: String? = null
             var apkSize: Long? = null
@@ -149,6 +182,28 @@ class GitHubUpdateService {
                         apkSize = asset.optLong("size").takeIf { it > 0L }
                         apkDownloadUrl = asset.optString("browser_download_url").ifBlank { null }
                         break
+                    }
+                }
+            }
+
+            // If API sub-calls hit rate limit partway through, supplement from public web
+            if (latestTag == null || (commitShaShort == null && cleanToken.isBlank())) {
+                val webExtra = checkPublicWebFallback(
+                    repoSlug = repoSlug,
+                    installedVersionName = installedVersionName,
+                    installedVersionCode = installedVersionCode
+                )
+                if (webExtra != null) {
+                    if (commitShaShort == null) {
+                        commitShaShort = webExtra.latestCommitShaShort
+                        commitMessage = webExtra.latestCommitMessage
+                        commitDate = webExtra.latestCommitDate
+                    }
+                    if (latestTag == null && webExtra.latestTagName != null) {
+                        latestTag = webExtra.latestTagName
+                        releaseHtmlUrl = webExtra.releaseHtmlUrl
+                        apkName = webExtra.apkAssetName
+                        apkDownloadUrl = webExtra.apkDownloadUrl
                     }
                 }
             }
@@ -215,6 +270,124 @@ class GitHubUpdateService {
         }
     }
 
+    private fun checkPublicWebFallback(
+        repoSlug: String,
+        installedVersionName: String,
+        installedVersionCode: Int
+    ): GitHubUpdateStatus? {
+        return try {
+            // Confirm public repo exists & get latest commit from Atom feed (never rate-limited by api.github.com)
+            var branch = "main"
+            var commitAtom = getWeb("https://github.com/$repoSlug/commits/main.atom")
+            if (commitAtom.code == 404) {
+                branch = "master"
+                commitAtom = getWeb("https://github.com/$repoSlug/commits/master.atom")
+            }
+            if (commitAtom.code !in 200..299 || commitAtom.body.isNullOrBlank()) {
+                // Verify repo home page in case of empty repo or custom default branch
+                val homeResp = getWeb("https://github.com/$repoSlug")
+                if (homeResp.code !in 200..299) return null
+            }
+
+            var commitShaShort: String? = null
+            var commitMessage: String? = null
+            var commitDate: String? = null
+            val atomBody = commitAtom.body.orEmpty()
+            if (atomBody.contains("<entry>")) {
+                val entry = atomBody.substringAfter("<entry>").substringBefore("</entry>")
+                val sha = Regex("/Commit/([0-9a-fA-F]{7,40})").find(entry)?.groupValues?.getOrNull(1)
+                commitShaShort = sha?.take(7)
+                commitMessage = Regex("<title>(.*?)</title>", RegexOption.DOT_MATCHES_ALL)
+                    .find(entry)?.groupValues?.getOrNull(1)?.let(::decodeXmlEntities)?.trim()
+                commitDate = Regex("<updated>(.*?)</updated>")
+                    .find(entry)?.groupValues?.getOrNull(1)?.trim()
+            }
+
+            // Check latest release tag via redirect (no API rate limit)
+            var latestTag: String? = null
+            var releaseHtmlUrl: String? = null
+            val req = Request.Builder()
+                .url("https://github.com/$repoSlug/releases/latest")
+                .header("User-Agent", "MYRA-Android-Updater")
+                .build()
+            noRedirectClient.newCall(req).execute().use { resp ->
+                val loc = resp.header("Location").orEmpty()
+                if (loc.contains("/releases/tag/")) {
+                    val encodedTag = loc.substringAfter("/releases/tag/").substringBefore("?").trim('/')
+                    latestTag = runCatching { URLDecoder.decode(encodedTag, "UTF-8") }.getOrDefault(encodedTag)
+                    releaseHtmlUrl = "https://github.com/$repoSlug/releases/tag/$encodedTag"
+                }
+            }
+
+            // Fallback to releases.atom if /releases/latest didn't redirect
+            if (latestTag == null) {
+                val relAtom = getWeb("https://github.com/$repoSlug/releases.atom")
+                val relBody = relAtom.body.orEmpty()
+                if (relAtom.code in 200..299 && relBody.contains("<entry>")) {
+                    val entry = relBody.substringAfter("<entry>").substringBefore("</entry>")
+                    val linkHref = Regex("href=\"([^\"]*/releases/tag/[^\"]+)\"").find(entry)?.groupValues?.getOrNull(1)
+                    if (!linkHref.isNullOrBlank()) {
+                        val encodedTag = linkHref.substringAfter("/releases/tag/").substringBefore("?").trim('/')
+                        latestTag = runCatching { URLDecoder.decode(encodedTag, "UTF-8") }.getOrDefault(encodedTag)
+                        releaseHtmlUrl = "https://github.com/$repoSlug/releases/tag/$encodedTag"
+                    }
+                }
+            }
+
+            var apkName: String? = null
+            var apkDownloadUrl: String? = null
+            if (!latestTag.isNullOrBlank()) {
+                val assetsHtml = getWeb("https://github.com/$repoSlug/releases/expanded_assets/$latestTag")
+                val body = assetsHtml.body.orEmpty()
+                val apkHrefMatch = Regex("href=\"([^\"]*?/releases/download/[^\"]*?\\.apk)\"", RegexOption.IGNORE_CASE)
+                    .find(body)
+                val href = apkHrefMatch?.groupValues?.getOrNull(1)
+                if (!href.isNullOrBlank()) {
+                    apkDownloadUrl = if (href.startsWith("http")) href else "https://github.com$href"
+                    apkName = href.substringAfterLast('/')
+                }
+            }
+
+            val hasNewRelease = if (!latestTag.isNullOrBlank()) {
+                isRemoteVersionNewer(
+                    remoteTag = latestTag,
+                    installedVersionName = installedVersionName,
+                    installedVersionCode = installedVersionCode
+                )
+            } else {
+                false
+            }
+
+            GitHubUpdateStatus(
+                repoSlug = repoSlug,
+                installedVersionName = installedVersionName,
+                installedVersionCode = installedVersionCode,
+                defaultBranch = branch,
+                latestTagName = latestTag,
+                apkAssetName = apkName,
+                apkDownloadUrl = apkDownloadUrl,
+                releaseHtmlUrl = releaseHtmlUrl,
+                latestCommitShaShort = commitShaShort,
+                latestCommitMessage = commitMessage,
+                latestCommitDate = commitDate,
+                actionsHtmlUrl = "https://github.com/$repoSlug/actions",
+                hasNewRelease = hasNewRelease,
+                checkedAtMs = System.currentTimeMillis()
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun decodeXmlEntities(input: String): String {
+        return input
+            .replace("&amp;", "&")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'")
+    }
+
     private data class HttpResponseSnapshot(
         val code: Int,
         val body: String?
@@ -230,6 +403,19 @@ class GitHubUpdateService {
             builder.header("Authorization", "Bearer $token")
         }
         client.newCall(builder.build()).execute().use { resp ->
+            return HttpResponseSnapshot(
+                code = resp.code,
+                body = resp.body?.string()
+            )
+        }
+    }
+
+    private fun getWeb(url: String): HttpResponseSnapshot {
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", "MYRA-Android-Updater")
+            .build()
+        client.newCall(req).execute().use { resp ->
             return HttpResponseSnapshot(
                 code = resp.code,
                 body = resp.body?.string()

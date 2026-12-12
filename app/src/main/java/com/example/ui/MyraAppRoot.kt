@@ -634,6 +634,13 @@ private fun LiveVoiceCallOverlayHost(
         speechRate = shellPrefs.speechRate,
         femaleVoiceLocked = shellPrefs.femaleVoiceLock,
         bengaliOnlyLocked = shellPrefs.bengaliOnlyLock,
+        activeEngineBadge = when (shellPrefs.selectedEngine) {
+            com.example.core.AiEngine.MARK_HYBRID -> "MARK-OR"
+            com.example.core.AiEngine.OPEN_ROUTER -> "OPENROUTER"
+            com.example.core.AiEngine.GROQ -> "GROQ"
+            else -> "GEMINI"
+        },
+        onCycleEngine = { mainViewModel.cycleActiveEngine() },
         onCycleSpeechRate = {
             val steps = listOf(0.9f, 1.0f, 1.1f, 1.2f)
             val next = steps.firstOrNull { it > shellPrefs.speechRate + 0.03f } ?: steps.first()

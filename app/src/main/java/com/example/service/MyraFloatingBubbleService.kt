@@ -142,6 +142,15 @@ class MyraFloatingBubbleService : Service() {
             collapseMenu()
             openVoiceCall()
         })
+        menu.addView(buildChip("থামো", 0xFF8B2E6B.toInt()) {
+            collapseMenu()
+            val ve = VoiceEngine.getInstance(applicationContext)
+            if (ve.isSpeakingNow()) {
+                ve.interruptSpeakingForUser(notifyListener = true)
+            } else {
+                ve.toggleMute()
+            }
+        })
         menu.addView(buildChip("স্ক্রিন", 0xFF233252.toInt()) {
             collapseMenu()
             readActiveScreen()

@@ -20,7 +20,8 @@ enum class AiEngine(val id: String, val displayName: String) {
     GEMINI_FLASH_LITE("gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite"),
     GEMINI_PRO("gemini-4-argon", "Gemini 4 Argon Pro"),
     GROQ("groq", "Groq Fast Chat"),
-    OPEN_ROUTER("openrouter", "OpenRouter");
+    OPEN_ROUTER("openrouter", "OpenRouter"),
+    MARK_HYBRID("mark-xxxix-hybrid", "Mark-XXXIX Hybrid (Gemini + OR)");
 
     val isGemini: Boolean
         get() = this == GEMINI_AUTO ||
@@ -28,6 +29,12 @@ enum class AiEngine(val id: String, val displayName: String) {
             this == GEMINI_FLASH ||
             this == GEMINI_FLASH_LITE ||
             this == GEMINI_PRO
+
+    val isMarkHybrid: Boolean
+        get() = this == MARK_HYBRID
+
+    val usesGeminiVoice: Boolean
+        get() = isGemini || this == MARK_HYBRID
 
     companion object {
         fun fromId(rawId: String?): AiEngine {
@@ -37,11 +44,21 @@ enum class AiEngine(val id: String, val displayName: String) {
                 "gemini-2.5-flash", "gemini-3-flash" -> GEMINI_FLASH
                 "gemini-2.5-flash-lite" -> GEMINI_FLASH_LITE
                 "gemini-2.5-pro", "gemini-3-pro" -> GEMINI_PRO
+                "mark-xxxix", "mark_hybrid", "hybrid" -> MARK_HYBRID
                 else -> GEMINI_AUTO
             }
         }
     }
 }
+
+val OPENROUTER_PRESET_MODELS = listOf(
+    "google/gemini-2.0-flash-exp:free" to "Gemini 2.0 Free",
+    "meta-llama/llama-3.3-70b-instruct:free" to "Llama 3.3 70B Free",
+    "deepseek/deepseek-chat-v3-0324:free" to "DeepSeek V3 Free",
+    "qwen/qwen-2.5-72b-instruct:free" to "Qwen 2.5 72B Free",
+    "openai/gpt-4o-mini" to "GPT-4o Mini",
+    "anthropic/claude-3.5-haiku" to "Claude Haiku"
+)
 
 enum class PersonalityPreset(
     val id: String,

@@ -373,7 +373,8 @@ class GeminiAiService(
                     "bluetooth_connect",
                     "bluetooth_disconnect",
                     "bluetooth_scan",
-                    "bt_remote_action"
+                    "bt_remote_action",
+                    "live_web_answer"
                 ),
                 description = "Detected device/app/media/PC action or 'none'."
             ),
@@ -1423,7 +1424,8 @@ class GeminiAiService(
                     "- If the user asks to play a song/video on YouTube (e.g. 'ইউটিউবে ঢুকে একটা গান শোনাও', 'ইউটিউবে অরিজিৎ সিং গান চালাও'), set intentType=\"youtube_play\" and target=\"clean search query\" (if no specific song name was given, set target=\"bangla hit song\").\n" +
                     "- If opening/closing an app ('ফেসবুক ওপেন করো', 'হোয়াটসঅ্যাপ খোলো'), set intentType=\"open_app\" or \"close_app\", target=\"Facebook\"/\"WhatsApp\".\n" +
                     "- Also detect whatsapp_call, whatsapp_video_call, whatsapp_draft, facebook_post, place_call, scroll_down, scroll_up, click_ui, analyze_screen, go_home, go_back, set_volume, web_search, schedule_task, save_memory, pc_*, bluetooth_*, bt_remote_action.\n" +
-                    "- For normal Q&A/chat, set intentType=\"none\" and answer directly and accurately in `spokenReply`."
+                    "- If the user asks about live/current real-time facts (today's weather, live match score, current gold/dollar/commodity price, recent news or current officeholders/events), set intentType=\"live_web_answer\" and target=\"concise web search query\" so the app can fetch live web results.\n" +
+                    "- For normal Q&A/chat, set intentType=\"none\" and answer directly, warmly, and accurately in `spokenReply`."
             )
             if (safeBitmap != null) {
                 appendLine("4. LIVE VISUAL FEED ATTACHED ($imageSourceLabel): Inspect the attached image directly when answering visual questions.")

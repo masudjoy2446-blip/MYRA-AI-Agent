@@ -607,7 +607,7 @@ class BluetoothPeerController private constructor(context: Context) {
     }
 
     @SuppressLint("MissingPermission")
-    fun connectAudioOrClassicDevice(address: String) {
+    fun connectAudioOrClassicDevice(address: String, allowBondFallback: Boolean = true) {
         if (!hasBluetoothPermission()) {
             _statusNote.value = "Grant Bluetooth Connect permission first."
             return
@@ -623,24 +623,49 @@ class BluetoothPeerController private constructor(context: Context) {
             _statusNote.value = "Invalid device address."
             return
         }
-        if (device.bondState != BluetoothDevice.BOND_BONDED) {
+        val isBonded = try {
+            device.bondState == BluetoothDevice.BOND_BONDED
+        } catch (_: SecurityException) {
+            false
+        }
+        if (!isBonded && allowBondFallback) {
             pairAndConnect(address, asAudioProfile = true)
             return
         }
 
         ensureReceiverRegistered()
+        if (hasScanPermission()) {
+            try {
+                adapter.cancelDiscovery()
+                _isScanning.value = false
+            } catch (_: Exception) {
+            }
+        }
         val name = safeDeviceName(device)
         val (_, isAudio, category) = classifyDeviceDetailed(device)
+        if (!isAudio && category == "phone") {
+            connectToPeer(address)
+            return
+        }
+
         rememberLastTarget(address, name, if (isAudio) "audio" else category)
         audioTimeoutJob?.cancel()
         _connectingAudioAddress.value = address
-        _statusNote.value = "Connecting Bluetooth Audio to $name..."
+        _statusNote.value = if (isBonded) {
+            "Connecting Bluetooth Audio to $name..."
+        } else {
+            "পেয়ার ছাড়াই $name-এ ফোর্স অডিও কানেক্ট চেষ্টা করছি..."
+        }
 
         audioTimeoutJob = scope.launch {
             delay(8000L)
             if (_connectingAudioAddress.value == address && address !in _connectedAudioAddresses.value) {
                 _connectingAudioAddress.value = null
-                _statusNote.value = "$name didn't respond — make sure it is powered ON and nearby."
+                _statusNote.value = if (isBonded) {
+                    "$name didn't respond — make sure it is powered ON and nearby."
+                } else {
+                    "পেয়ার ছাড়া $name সাড়া দেয়নি। স্পিকার/হেডসেটে Android প্রথমবার ১ বার Pair চায় — পাশে 'Pair' চাপুন।"
+                }
             }
         }
 
@@ -657,11 +682,20 @@ class BluetoothPeerController private constructor(context: Context) {
                     }
                     val connectMethod = proxy.javaClass.getMethod("connect", BluetoothDevice::class.java)
                     val ok = connectMethod.invoke(proxy, device) as? Boolean ?: false
-                    _statusNote.value = if (ok) {
-                        "Connecting Bluetooth Audio to $name..."
+                    if (ok) {
+                        _statusNote.value = if (isBonded) {
+                            "Connecting Bluetooth Audio to $name..."
+                        } else {
+                            "Force-connecting Audio to $name without pairing..."
+                        }
                     } else {
+                        audioTimeoutJob?.cancel()
                         _connectingAudioAddress.value = null
-                        "Could not connect audio to $name (ensure device is powered ON)."
+                        _statusNote.value = if (!isBonded) {
+                            "Android সিস্টেম পেয়ার ছাড়া স্পিকার/হেডসেট অডিও ($name) ব্লক করেছে — প্রথমবার শুধু ১ বার 'Pair' চাপুন। (২টি ফোনে MYRA লিংক করতে পেয়ার লাগে না)"
+                        } else {
+                            "Could not connect audio to $name (ensure device is powered ON)."
+                        }
                     }
                 } catch (e: Exception) {
                     Log.w(TAG, "A2DP connect reflection warning", e)
@@ -694,12 +728,6 @@ class BluetoothPeerController private constructor(context: Context) {
             override fun onServiceDisconnected(profile: Int) = Unit
         }
         adapter.getProfileProxy(appContext, headsetListener, BluetoothProfile.HEADSET)
-
-        if (!isAudio && category == "phone") {
-            _connectingAudioAddress.value = null
-            audioTimeoutJob?.cancel()
-            _statusNote.value = "$name is a phone — tap 'Link MYRA' with 'Listen as 2nd Phone' open on $name."
-        }
     }
 
     @SuppressLint("MissingPermission")
@@ -752,7 +780,7 @@ class BluetoothPeerController private constructor(context: Context) {
         }
         disconnect()
         _linkState.value = PeerLinkState.LISTENING_RECEIVER
-        _statusNote.value = "Receiver active — waiting for your main phone to connect via Bluetooth..."
+        _statusNote.value = "2nd Phone Receiver চালু — অন্য ফোন থেকে পেয়ার ছাড়াই সরাসরি ফোর্স কানেক্ট করতে পারবেন!"
 
         ioJob = scope.launch {
             try {
@@ -780,6 +808,14 @@ class BluetoothPeerController private constructor(context: Context) {
     }
 
     @SuppressLint("MissingPermission")
+    fun forceConnectDevice(address: String, category: String = "other", isAudioDevice: Boolean = false) {
+        when {
+            category == "audio" || isAudioDevice -> connectAudioOrClassicDevice(address, allowBondFallback = false)
+            else -> connectToPeer(address)
+        }
+    }
+
+    @SuppressLint("MissingPermission")
     fun connectToPeer(address: String) {
         if (!hasBluetoothPermission()) {
             _statusNote.value = "Bluetooth Connect permission required."
@@ -797,16 +833,21 @@ class BluetoothPeerController private constructor(context: Context) {
             return
         }
 
-        if (device.bondState != BluetoothDevice.BOND_BONDED) {
-            pairAndConnect(address, asAudioProfile = false)
-            return
+        val isBonded = try {
+            device.bondState == BluetoothDevice.BOND_BONDED
+        } catch (_: SecurityException) {
+            false
         }
 
         disconnect()
         _linkState.value = PeerLinkState.CONNECTING
         val targetName = safeDeviceName(device)
         rememberLastTarget(address, targetName, "peer")
-        _statusNote.value = "Connecting to $targetName (ensure 'Listen as 2nd Phone' is active on the 2nd phone)..."
+        _statusNote.value = if (isBonded) {
+            "Connecting to $targetName (ensure '2nd Phone Mode' is active on the 2nd phone)..."
+        } else {
+            "পেয়ার ছাড়াই $targetName-এ সরাসরি ফোর্স কানেক্ট করছি..."
+        }
 
         ioJob = scope.launch {
             if (hasScanPermission()) {
@@ -819,17 +860,21 @@ class BluetoothPeerController private constructor(context: Context) {
             var connectedSocket: BluetoothSocket? = null
             var lastErr: Exception? = null
 
-            // 1. Insecure RFCOMM (matches our cross-OEM receiver)
-            // 2. Secure RFCOMM
-            // 3. Classic fallback RFCOMM channel 1
-            val attempts: List<() -> BluetoothSocket> = listOf(
-                { device.createInsecureRfcommSocketToServiceRecord(MYRA_PEER_UUID) },
-                { device.createRfcommSocketToServiceRecord(MYRA_PEER_UUID) },
-                {
-                    val m = device.javaClass.getMethod("createRfcommSocket", Int::class.javaPrimitiveType)
+            // When unbonded, use ONLY insecure RFCOMM sockets so Android never forces a pairing PIN popup!
+            val attempts = buildList<() -> BluetoothSocket> {
+                add { device.createInsecureRfcommSocketToServiceRecord(MYRA_PEER_UUID) }
+                add {
+                    val m = device.javaClass.getMethod("createInsecureRfcommSocket", Int::class.javaPrimitiveType)
                     m.invoke(device, 1) as BluetoothSocket
                 }
-            )
+                if (isBonded) {
+                    add { device.createRfcommSocketToServiceRecord(MYRA_PEER_UUID) }
+                    add {
+                        val m = device.javaClass.getMethod("createRfcommSocket", Int::class.javaPrimitiveType)
+                        m.invoke(device, 1) as BluetoothSocket
+                    }
+                }
+            }
 
             for (createAttempt in attempts) {
                 var candidate: BluetoothSocket? = null
@@ -853,7 +898,11 @@ class BluetoothPeerController private constructor(context: Context) {
                 Log.w(TAG, "Bluetooth peer connect failed", lastErr)
                 _linkState.value = PeerLinkState.DISCONNECTED
                 _connectedPeerName.value = null
-                _statusNote.value = "Could not connect to $targetName. If it's a speaker/headset tap 'Audio', or if it's a phone open MYRA -> Control -> Phone Link -> 'Listen as 2nd Phone' on that phone first."
+                _statusNote.value = if (!isBonded) {
+                    "পেয়ার ছাড়া $targetName-এ কানেক্ট হয়নি। ২য় ফোনে MYRA -> Phone Link -> '2nd Phone Mode' চালু রাখুন (অথবা Same Wi-Fi দিয়ে পেয়ার ছাড়াই কানেক্ট করুন)।"
+                } else {
+                    "Could not connect to $targetName. If it's a speaker/headset tap 'Audio', or if it's a phone open MYRA -> Control -> Phone Link -> '2nd Phone Mode' on that phone first."
+                }
             }
         }
     }
@@ -1102,21 +1151,32 @@ class BluetoothPeerController private constructor(context: Context) {
                     (requestedCategory != null && dev.category == requestedCategory)
             }
             if (matchedDiscovered != null) {
-                if (matchedDiscovered.category == "audio" || preferPeerLink) {
-                    pairAndConnect(matchedDiscovered.address, asAudioProfile = matchedDiscovered.isAudioDevice && !preferPeerLink)
+                if (preferPeerLink || matchedDiscovered.category == "phone") {
+                    connectToPeer(matchedDiscovered.address)
+                    val reply = if (isBengali) {
+                        "পেয়ার ছাড়াই '${matchedDiscovered.name}'-এর সাথে সরাসরি ব্লুটুথ ফোর্স কানেক্ট করছি! ওই ফোনে MYRA -> 2nd Phone Mode চালু রাখুন।"
+                    } else {
+                        "Force-connecting directly to '${matchedDiscovered.name}' without pairing! Make sure 2nd Phone Mode is active on it."
+                    }
+                    return BluetoothVoiceActionResult(true, reply, "Force Link -> ${matchedDiscovered.name}")
+                } else if (matchedDiscovered.category == "audio") {
+                    connectAudioOrClassicDevice(matchedDiscovered.address, allowBondFallback = false)
+                    val reply = if (isBengali) {
+                        "'${matchedDiscovered.name}' অডিও ডিভাইসে পেয়ার ছাড়া ফোর্স কানেক্ট চেষ্টা করছি।"
+                    } else {
+                        "Trying direct audio force-connect to '${matchedDiscovered.name}' without pairing."
+                    }
+                    return BluetoothVoiceActionResult(true, reply, "Force Audio -> ${matchedDiscovered.name}")
                 } else {
                     pcHid?.registerHidProfile()
-                    pairForHidDevice(matchedDiscovered.address) { bondedAddr ->
-                        pcHid?.refreshState()
-                        pcHid?.connectHost(bondedAddr)
+                    val directResult = pcHid?.connectHost(matchedDiscovered.address).orEmpty()
+                    val reply = if (isBengali) {
+                        "'${matchedDiscovered.name}' ডিভাইসে ফোর্স কানেক্ট চেষ্টা করছি। $directResult"
+                    } else {
+                        "Trying direct force-connect to '${matchedDiscovered.name}'. $directResult"
                     }
+                    return BluetoothVoiceActionResult(true, reply, "Force Connect -> ${matchedDiscovered.name}")
                 }
-                val reply = if (isBengali) {
-                    "কাছাকাছি '${matchedDiscovered.name}' পাওয়া গেছে! পেয়ার করার রিকোয়েস্ট পাঠিয়েছি, স্ক্রিনের পপআপে একবার Pair ট্যাপ করলেই অটোমেটিক কানেক্ট হয়ে যাবে।"
-                } else {
-                    "Found '${matchedDiscovered.name}' nearby! Sent a pairing request — tap Pair on the popup once to finish connecting."
-                }
-                return BluetoothVoiceActionResult(true, reply, "Pairing ${matchedDiscovered.name}")
             }
         }
 

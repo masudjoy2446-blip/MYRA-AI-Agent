@@ -5,11 +5,19 @@ import android.graphics.Bitmap
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.util.Base64
+import com.example.data.model.AiMemory
+import com.example.data.model.AssistantCommandAction
 import com.example.data.model.ChatMessage
 import com.example.data.model.NewsArticle
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
@@ -17,16 +25,18 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.File
-import java.net.URLEncoder
-import java.util.Locale
-import java.util.concurrent.TimeUnit
-
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
+import java.io.BufferedReader
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.InputStreamReader
 import java.io.StringReader
+import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.TimeUnit
 
 class OpenRouterAndWebService {
 
@@ -52,8 +62,13 @@ class OpenRouterAndWebService {
     var lastGroqModelUsed: String = "llama-3.3-70b-versatile"
         private set
 
+    @Volatile
+    var lastOpenRouterModelUsed: String = "google/gemini-2.0-flash-exp:free"
+        private set
+
     private val groqModelsCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, List<String>>>()
     private val groqCooldownUntilMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val openRouterCooldownUntilMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     companion object {
         private val DEFAULT_GROQ_MODELS = listOf(
@@ -74,6 +89,21 @@ class OpenRouterAndWebService {
         private val GROQ_WHISPER_MODELS = listOf(
             "whisper-large-v3-turbo",
             "whisper-large-v3"
+        )
+
+        private val FREE_AND_FAST_OPENROUTER_MODELS = listOf(
+            "google/gemini-2.0-flash-exp:free",
+            "meta-llama/llama-3.3-70b-instruct:free",
+            "deepseek/deepseek-chat-v3-0324:free",
+            "qwen/qwen-2.5-72b-instruct:free",
+            "openai/gpt-4o-mini",
+            "openrouter/auto"
+        )
+
+        private val OPENROUTER_VISION_MODELS = listOf(
+            "google/gemini-2.0-flash-exp:free",
+            "meta-llama/llama-3.2-11b-vision-instruct:free",
+            "openai/gpt-4o-mini"
         )
 
         fun parseApiKeys(raw: String): List<String> {
@@ -152,21 +182,342 @@ class OpenRouterAndWebService {
         return (healthy + cooling).distinct()
     }
 
+    private fun orderedOpenRouterModels(preferredModel: String): List<String> {
+        val cleanPreferred = preferredModel.trim().ifBlank { "google/gemini-2.0-flash-exp:free" }
+        val combined = (listOf(cleanPreferred) + FREE_AND_FAST_OPENROUTER_MODELS).distinct()
+        val now = System.currentTimeMillis()
+        val healthy = combined.filter { (openRouterCooldownUntilMs[it] ?: 0L) <= now }
+        val cooling = combined.filter { (openRouterCooldownUntilMs[it] ?: 0L) > now }
+        return healthy + cooling
+    }
+
     suspend fun chatCompletion(
         apiKey: String,
         model: String,
         systemPrompt: String,
         userMessage: String,
-        history: List<ChatMessage> = emptyList()
-    ): String = postOpenAiCompatible(
-        endpoint = "https://openrouter.ai/api/v1/chat/completions",
-        apiKey = parseApiKeys(apiKey).firstOrNull().orEmpty(),
-        model = model.ifBlank { "openai/gpt-4o-mini" },
-        systemPrompt = systemPrompt,
-        userMessage = userMessage,
-        history = history,
-        providerName = "OpenRouter"
-    )
+        history: List<ChatMessage> = emptyList(),
+        maxTokens: Int? = null
+    ): String = withContext(Dispatchers.IO) {
+        val cleanKey = parseApiKeys(apiKey).firstOrNull().orEmpty()
+        if (cleanKey.isBlank()) {
+            throw IllegalStateException("OpenRouter API key is not configured. Add your key in Settings -> Connections.")
+        }
+        var lastError: Exception? = null
+        val candidates = orderedOpenRouterModels(model)
+        for (candidate in candidates) {
+            try {
+                val reply = postOpenAiCompatible(
+                    endpoint = "https://openrouter.ai/api/v1/chat/completions",
+                    apiKey = cleanKey,
+                    model = candidate,
+                    systemPrompt = systemPrompt,
+                    userMessage = userMessage,
+                    history = history,
+                    providerName = "OpenRouter",
+                    maxTokens = maxTokens
+                )
+                lastOpenRouterModelUsed = candidate
+                openRouterCooldownUntilMs.remove(candidate)
+                return@withContext reply
+            } catch (e: Exception) {
+                lastError = e
+                val msg = e.message.orEmpty()
+                if (msg.contains("HTTP 401") || msg.contains("HTTP 403")) {
+                    throw e
+                }
+                if (msg.contains("HTTP 402") ||
+                    msg.contains("HTTP 404") ||
+                    msg.contains("HTTP 429") ||
+                    msg.contains("HTTP 502") ||
+                    msg.contains("HTTP 503") ||
+                    msg.contains("HTTP 529")
+                ) {
+                    openRouterCooldownUntilMs[candidate] = System.currentTimeMillis() + 45_000L
+                }
+            }
+        }
+        throw lastError ?: IllegalStateException("OpenRouter completion failed.")
+    }
+
+    fun streamChatCompletion(
+        apiKey: String,
+        model: String,
+        systemPrompt: String,
+        userMessage: String,
+        history: List<ChatMessage> = emptyList(),
+        maxTokens: Int? = null
+    ): Flow<String> = flow {
+        val cleanKey = parseApiKeys(apiKey).firstOrNull().orEmpty()
+        if (cleanKey.isBlank()) {
+            throw IllegalStateException("OpenRouter API key is not configured. Add your key in Settings -> Connections.")
+        }
+        val messagesArray = JSONArray().apply {
+            put(JSONObject().put("role", "system").put("content", systemPrompt))
+            history.takeLast(18).forEach { msg ->
+                val role = if (msg.role == "user") "user" else "assistant"
+                val content = msg.content.trim()
+                if (content.isNotBlank()) {
+                    put(JSONObject().put("role", role).put("content", content))
+                }
+            }
+            put(JSONObject().put("role", "user").put("content", userMessage))
+        }
+
+        val candidates = orderedOpenRouterModels(model)
+        var lastError: Exception? = null
+        for (candidate in candidates) {
+            val payloadObj = JSONObject()
+                .put("model", candidate)
+                .put("messages", messagesArray)
+                .put("stream", true)
+            if (maxTokens != null) {
+                payloadObj.put("max_tokens", maxTokens)
+            }
+            val request = Request.Builder()
+                .url("https://openrouter.ai/api/v1/chat/completions")
+                .header("Authorization", "Bearer $cleanKey")
+                .header("Content-Type", "application/json")
+                .header("Accept", "text/event-stream")
+                .header("HTTP-Referer", "https://github.com/masudjoy2446-blip/MYRA-AI-Agent")
+                .header("X-Title", "MYRA Mark-XXXIX Android")
+                .post(payloadObj.toString().toRequestBody("application/json".toMediaType()))
+                .build()
+
+            val buffer = StringBuilder()
+            try {
+                client.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        val rawErr = response.body?.string().orEmpty()
+                        val detail = try {
+                            JSONObject(rawErr).optJSONObject("error")?.optString("message").orEmpty()
+                        } catch (_: Exception) {
+                            ""
+                        }.ifBlank { rawErr.take(180) }
+                        val err = IllegalStateException("OpenRouter HTTP ${response.code}: $detail")
+                        lastError = err
+                        if (response.code == 401 || response.code == 403) {
+                            throw err
+                        }
+                        openRouterCooldownUntilMs[candidate] = System.currentTimeMillis() + 45_000L
+                        return@use
+                    }
+                    val stream = response.body?.byteStream()
+                        ?: throw IllegalStateException("OpenRouter empty stream")
+                    BufferedReader(InputStreamReader(stream)).use { reader ->
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            val trimmed = line.trim()
+                            if (!trimmed.startsWith("data:")) continue
+                            val dataPayload = trimmed.removePrefix("data:").trim()
+                            if (dataPayload == "[DONE]" || dataPayload.isBlank()) {
+                                if (dataPayload == "[DONE]") break
+                                continue
+                            }
+                            try {
+                                val chunkJson = JSONObject(dataPayload)
+                                val deltaObj = chunkJson.optJSONArray("choices")
+                                    ?.optJSONObject(0)
+                                    ?.optJSONObject("delta")
+                                val token = deltaObj?.optString("content", "").orEmpty()
+                                if (token.isNotEmpty()) {
+                                    buffer.append(token)
+                                    emit(buffer.toString())
+                                }
+                            } catch (_: Exception) {
+                            }
+                        }
+                    }
+                }
+                if (buffer.isNotBlank()) {
+                    lastOpenRouterModelUsed = candidate
+                    openRouterCooldownUntilMs.remove(candidate)
+                    return@flow
+                }
+                if (lastError == null) {
+                    lastError = IllegalStateException("OpenRouter ($candidate) returned empty stream.")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (buffer.isNotBlank()) {
+                    lastOpenRouterModelUsed = candidate
+                    return@flow
+                }
+                lastError = e
+                val msg = e.message.orEmpty()
+                if (msg.contains("HTTP 401") || msg.contains("HTTP 403")) throw e
+                openRouterCooldownUntilMs[candidate] = System.currentTimeMillis() + 45_000L
+            }
+        }
+        throw lastError ?: IllegalStateException("OpenRouter streaming failed.")
+    }.flowOn(Dispatchers.IO)
+
+    suspend fun openRouterVisionCompletion(
+        apiKey: String,
+        preferredModel: String,
+        systemPrompt: String,
+        userMessage: String,
+        imageBitmap: Bitmap
+    ): String = withContext(Dispatchers.IO) {
+        val cleanKey = parseApiKeys(apiKey).firstOrNull().orEmpty()
+        if (cleanKey.isBlank()) {
+            throw IllegalStateException("OpenRouter API key is not configured.")
+        }
+        val maxDim = 768
+        val w = imageBitmap.width
+        val h = imageBitmap.height
+        val scaled = if (w <= maxDim && h <= maxDim) {
+            imageBitmap
+        } else {
+            val r = minOf(maxDim.toFloat() / w, maxDim.toFloat() / h)
+            Bitmap.createScaledBitmap(imageBitmap, (w * r).toInt().coerceAtLeast(1), (h * r).toInt().coerceAtLeast(1), true)
+        }
+        val baos = ByteArrayOutputStream()
+        scaled.compress(Bitmap.CompressFormat.JPEG, 76, baos)
+        val b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+
+        val userParts = JSONArray().apply {
+            put(JSONObject().put("type", "text").put("text", userMessage))
+            put(
+                JSONObject()
+                    .put("type", "image_url")
+                    .put("image_url", JSONObject().put("url", "data:image/jpeg;base64,$b64"))
+            )
+        }
+        val messagesArray = JSONArray().apply {
+            put(JSONObject().put("role", "system").put("content", systemPrompt))
+            put(JSONObject().put("role", "user").put("content", userParts))
+        }
+        val candidates = (listOf(preferredModel.trim()).filter {
+            it.contains("gemini", ignoreCase = true) || it.contains("gpt-4o", ignoreCase = true) ||
+                it.contains("vision", ignoreCase = true) || it.contains("claude-3", ignoreCase = true)
+        } + OPENROUTER_VISION_MODELS).distinct()
+
+        var lastError: Exception? = null
+        for (visionModel in candidates) {
+            val payload = JSONObject()
+                .put("model", visionModel)
+                .put("messages", messagesArray)
+                .put("max_tokens", 320)
+                .toString()
+            try {
+                val request = Request.Builder()
+                    .url("https://openrouter.ai/api/v1/chat/completions")
+                    .header("Authorization", "Bearer $cleanKey")
+                    .header("Content-Type", "application/json")
+                    .header("Accept", "application/json")
+                    .header("HTTP-Referer", "https://github.com/masudjoy2446-blip/MYRA-AI-Agent")
+                    .header("X-Title", "MYRA Mark-XXXIX Android")
+                    .post(payload.toRequestBody("application/json".toMediaType()))
+                    .build()
+                client.newCall(request).execute().use { resp ->
+                    val bodyStr = resp.body?.string().orEmpty()
+                    if (resp.isSuccessful) {
+                        val content = JSONObject(bodyStr)
+                            .optJSONArray("choices")
+                            ?.optJSONObject(0)
+                            ?.optJSONObject("message")
+                            ?.optString("content", "")
+                            .orEmpty()
+                        if (content.isNotBlank()) {
+                            lastOpenRouterModelUsed = visionModel
+                            return@withContext content
+                        }
+                    } else {
+                        lastError = IllegalStateException("OpenRouter Vision HTTP ${resp.code}")
+                        if (resp.code == 401 || resp.code == 403) throw lastError!!
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastError = e
+            }
+        }
+        throw lastError ?: IllegalStateException("OpenRouter vision failed.")
+    }
+
+    suspend fun detectActionAndMemoryWithOpenRouter(
+        apiKey: String,
+        preferredModel: String,
+        userText: String,
+        memories: List<AiMemory>,
+        personalProfileContext: String = "",
+        screenContext: String = ""
+    ): AssistantCommandAction? = withContext(Dispatchers.IO) {
+        val cleanKey = parseApiKeys(apiKey).firstOrNull().orEmpty()
+        if (cleanKey.isBlank()) return@withContext null
+        val nowFormatted = SimpleDateFormat("dd MMMM yyyy, EEEE, hh:mm a", Locale.US).format(Date())
+        val memorySummary = memories.take(8).joinToString("; ") { "${it.title}: ${it.content}" }
+        val prompt = """
+            Analyze the user message for MYRA (Mark-XXXIX-OR Android voice assistant).
+            Current Real Date & Time: $nowFormatted
+            Personal profile: $personalProfileContext
+            Memories: [$memorySummary]
+            ${if (screenContext.isNotBlank()) "Live Active Screen:\n$screenContext\n" else ""}
+            Supported intentType values:
+            none, open_app, close_app, youtube_play, scroll_down, scroll_up, click_ui, analyze_screen, type_text, go_home, go_back, take_screenshot, schedule_task, set_volume, web_search, whatsapp_draft, whatsapp_call, whatsapp_video_call, facebook_post, place_call, create_file, save_memory, pc_copy, pc_paste, pc_shortcut, pc_type, pc_open_app, pc_click, bluetooth_connect, bluetooth_disconnect, bluetooth_scan, bt_remote_action.
+            If normal Q&A/chat, use intentType="none".
+            Return ONLY valid JSON with keys:
+            {"intentType":"...", "target":"...", "value":"...", "assistantReply":"...", "memoryToSaveTitle":null, "memoryToSaveContent":null, "memoryCategory":"fact", "profileUpdateField":"none", "profileUpdateValue":null}
+            User message: "$userText"
+        """.trimIndent()
+        return@withContext try {
+            val raw = chatCompletion(
+                apiKey = cleanKey,
+                model = preferredModel,
+                systemPrompt = "You are a strict JSON action extractor. Output ONLY JSON with no markdown.",
+                userMessage = prompt,
+                history = emptyList(),
+                maxTokens = 260
+            )
+            val cleaned = raw.trim()
+                .removePrefix("```json")
+                .removePrefix("```")
+                .removeSuffix("```")
+                .trim()
+            val startIdx = cleaned.indexOf('{')
+            val endIdx = cleaned.lastIndexOf('}')
+            if (startIdx < 0 || endIdx <= startIdx) return@withContext null
+            val json = JSONObject(cleaned.substring(startIdx, endIdx + 1))
+            AssistantCommandAction(
+                intentType = json.optString("intentType", "none"),
+                target = json.optString("target", ""),
+                value = json.optString("value", ""),
+                assistantReply = json.optString("assistantReply", ""),
+                memoryToSaveTitle = json.optString("memoryToSaveTitle", "").takeIf { it.isNotBlank() && it != "null" },
+                memoryToSaveContent = json.optString("memoryToSaveContent", "").takeIf { it.isNotBlank() && it != "null" },
+                memoryCategory = json.optString("memoryCategory", "fact").takeIf { it.isNotBlank() },
+                profileUpdateField = json.optString("profileUpdateField", "none").takeIf { it.isNotBlank() && it != "none" && it != "null" },
+                profileUpdateValue = json.optString("profileUpdateValue", "").takeIf { it.isNotBlank() && it != "null" }
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    suspend fun testOpenRouterConnection(apiKey: String, preferredModel: String): Result<String> = withContext(Dispatchers.IO) {
+        val cleanKey = parseApiKeys(apiKey).firstOrNull().orEmpty()
+        if (cleanKey.isBlank()) {
+            return@withContext Result.failure(IllegalStateException("Enter an OpenRouter API key (sk-or-v1-...)."))
+        }
+        try {
+            chatCompletion(
+                apiKey = cleanKey,
+                model = preferredModel,
+                systemPrompt = "Reply concisely.",
+                userMessage = "Say OK",
+                history = emptyList(),
+                maxTokens = 16
+            )
+            Result.success(lastOpenRouterModelUsed)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
 
     suspend fun groqChatCompletion(
         commaSeparatedKeys: String,
@@ -803,5 +1154,62 @@ class OpenRouterAndWebService {
         } catch (_: Exception) {
         }
         return out
+    }
+
+    /**
+     * Fast live web grounding helper (~1.4s budget) inspired by Mark-XXXIX-OR's autonomous web lookup
+     * so voice & chat answers about live facts, news, weather, or events stay accurate and grounded.
+     */
+    suspend fun fetchLiveGroundContext(query: String): String = withContext(Dispatchers.IO) {
+        val clean = query.trim()
+        if (clean.isBlank()) return@withContext ""
+        val encoded = URLEncoder.encode(clean, "UTF-8")
+        val snippets = withTimeoutOrNull(1_500L) {
+            coroutineScope {
+                val ddgDeferred = async { fetchDuckDuckGoInstant(encoded) }
+                val newsDeferred = async { fetchGoogleNewsRss(encoded) }
+                val ddg = ddgDeferred.await()
+                val news = newsDeferred.await()
+                buildString {
+                    if (ddg.isNotBlank()) {
+                        appendLine("Instant Web Fact: $ddg")
+                    }
+                    if (news.isNotEmpty()) {
+                        appendLine("Live Headlines:")
+                        news.take(3).forEach { art ->
+                            appendLine("- ${art.title} (${art.source})")
+                        }
+                    }
+                }.trim()
+            }
+        }
+        snippets.orEmpty()
+    }
+
+    private fun fetchDuckDuckGoInstant(encodedQuery: String): String {
+        return try {
+            val req = Request.Builder()
+                .url("https://api.duckduckgo.com/?q=$encodedQuery&format=json&no_html=1&skip_disambig=1")
+                .header("User-Agent", "MYRA-Android/1.0")
+                .build()
+            newsClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return ""
+                val json = JSONObject(resp.body?.string().orEmpty())
+                val abstractText = json.optString("AbstractText", "").trim()
+                val answer = json.optString("Answer", "").trim()
+                val heading = json.optString("Heading", "").trim()
+                when {
+                    answer.isNotBlank() -> answer
+                    abstractText.isNotBlank() -> if (heading.isNotBlank()) "$heading: $abstractText" else abstractText
+                    else -> {
+                        val rel = json.optJSONArray("RelatedTopics")
+                        val firstTopic = rel?.optJSONObject(0)?.optString("Text", "")?.trim().orEmpty()
+                        firstTopic
+                    }
+                }.take(360)
+            }
+        } catch (_: Exception) {
+            ""
+        }
     }
 }

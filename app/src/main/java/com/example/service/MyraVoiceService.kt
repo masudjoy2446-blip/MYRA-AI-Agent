@@ -28,14 +28,37 @@ class MyraVoiceService : Service() {
                 stopSelf()
                 return START_NOT_STICKY
             }
-            ACTION_UPDATE_STATUS -> {
-                val statusLabel = intent.getStringExtra(EXTRA_STATUS_TEXT) ?: DEFAULT_STATUS
+            ACTION_TOGGLE_MUTE -> {
+                onToggleMuteRequested?.invoke()
+                val nextMuted = intent.getBooleanExtra(EXTRA_IS_MUTED, false)
                 val hasMicPerm = ContextCompat.checkSelfPermission(
                     this,
                     Manifest.permission.RECORD_AUDIO
                 ) == PackageManager.PERMISSION_GRANTED
                 if (hasMicPerm) {
-                    promoteForeground(statusLabel)
+                    val label = if (nextMuted) "মাইক্রোফোন মিউট করা আছে" else DEFAULT_STATUS
+                    promoteForeground(label, nextMuted)
+                }
+            }
+            ACTION_INTERRUPT -> {
+                onInterruptRequested?.invoke()
+                val hasMicPerm = ContextCompat.checkSelfPermission(
+                    this,
+                    Manifest.permission.RECORD_AUDIO
+                ) == PackageManager.PERMISSION_GRANTED
+                if (hasMicPerm) {
+                    promoteForeground(DEFAULT_STATUS, isMuted = false)
+                }
+            }
+            ACTION_UPDATE_STATUS -> {
+                val statusLabel = intent.getStringExtra(EXTRA_STATUS_TEXT) ?: DEFAULT_STATUS
+                val isMuted = intent.getBooleanExtra(EXTRA_IS_MUTED, false)
+                val hasMicPerm = ContextCompat.checkSelfPermission(
+                    this,
+                    Manifest.permission.RECORD_AUDIO
+                ) == PackageManager.PERMISSION_GRANTED
+                if (hasMicPerm) {
+                    promoteForeground(statusLabel, isMuted)
                 }
             }
             else -> {
@@ -48,15 +71,16 @@ class MyraVoiceService : Service() {
                     return START_NOT_STICKY
                 }
                 val statusLabel = intent?.getStringExtra(EXTRA_STATUS_TEXT) ?: DEFAULT_STATUS
-                promoteForeground(statusLabel)
+                val isMuted = intent?.getBooleanExtra(EXTRA_IS_MUTED, false) ?: false
+                promoteForeground(statusLabel, isMuted)
             }
         }
         return START_STICKY
     }
 
-    private fun promoteForeground(statusText: String) {
+    private fun promoteForeground(statusText: String, isMuted: Boolean = false) {
         ensureNotificationChannel()
-        val notification = buildNotification(statusText)
+        val notification = buildNotification(statusText, isMuted)
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 startForeground(
@@ -72,14 +96,34 @@ class MyraVoiceService : Service() {
         }
     }
 
-    private fun buildNotification(statusText: String): Notification {
+    private fun buildNotification(statusText: String, isMuted: Boolean): Notification {
         val openAppIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(MyraFloatingBubbleService.EXTRA_OPEN_VOICE, true)
         }
         val openPending = PendingIntent.getActivity(
             this,
             101,
             openAppIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val muteIntent = Intent(this, MyraVoiceService::class.java).apply {
+            action = ACTION_TOGGLE_MUTE
+            putExtra(EXTRA_IS_MUTED, !isMuted)
+        }
+        val mutePending = PendingIntent.getService(
+            this,
+            103,
+            muteIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val interruptIntent = Intent(this, MyraVoiceService::class.java).apply {
+            action = ACTION_INTERRUPT
+        }
+        val interruptPending = PendingIntent.getService(
+            this,
+            104,
+            interruptIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val stopIntent = Intent(this, MyraVoiceService::class.java).apply {
@@ -93,13 +137,15 @@ class MyraVoiceService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle(getString(R.string.app_name) + " Hands-Free Voice")
+            .setContentTitle("${getString(R.string.app_name)} ভয়েস সার্ভিস")
             .setContentText(statusText)
             .setOngoing(true)
             .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setContentIntent(openPending)
-            .addAction(0, "Stop Voice", stopPending)
+            .addAction(0, if (isMuted) "আনমিউট" else "মিউট", mutePending)
+            .addAction(0, "থামো / শুনুন", interruptPending)
+            .addAction(0, "বন্ধ করুন", stopPending)
             .build()
     }
 
@@ -125,14 +171,27 @@ class MyraVoiceService : Service() {
         private const val NOTIFICATION_ID = 7701
         private const val ACTION_START = "com.example.action.VOICE_START"
         private const val ACTION_UPDATE_STATUS = "com.example.action.VOICE_STATUS"
+        private const val ACTION_TOGGLE_MUTE = "com.example.action.VOICE_TOGGLE_MUTE"
+        private const val ACTION_INTERRUPT = "com.example.action.VOICE_INTERRUPT"
         private const val ACTION_STOP = "com.example.action.VOICE_STOP"
         private const val EXTRA_STATUS_TEXT = "extra_status_text"
-        private const val DEFAULT_STATUS = "I'm listening across apps..."
+        private const val EXTRA_IS_MUTED = "extra_is_muted"
+        private const val DEFAULT_STATUS = "অন্য অ্যাপেও আমি শুনছি..."
 
         @Volatile
         var onStopRequested: (() -> Unit)? = null
 
-        fun startOrUpdate(context: Context, statusText: String = DEFAULT_STATUS) {
+        @Volatile
+        var onToggleMuteRequested: (() -> Unit)? = null
+
+        @Volatile
+        var onInterruptRequested: (() -> Unit)? = null
+
+        fun startOrUpdate(
+            context: Context,
+            statusText: String = DEFAULT_STATUS,
+            isMuted: Boolean = false
+        ) {
             val hasMic = ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.RECORD_AUDIO
@@ -141,6 +200,7 @@ class MyraVoiceService : Service() {
             val intent = Intent(context, MyraVoiceService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_STATUS_TEXT, statusText)
+                putExtra(EXTRA_IS_MUTED, isMuted)
             }
             try {
                 ContextCompat.startForegroundService(context, intent)

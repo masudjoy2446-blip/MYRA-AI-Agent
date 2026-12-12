@@ -166,6 +166,8 @@ fun LiveVoiceCallScreen(
     speechRate: Float = 1.0f,
     femaleVoiceLocked: Boolean = true,
     bengaliOnlyLocked: Boolean = true,
+    activeEngineBadge: String = "GEMINI",
+    onCycleEngine: () -> Unit = {},
     onCycleSpeechRate: () -> Unit = {},
     onToggleFemaleVoiceLock: () -> Unit = {},
     onQuickPrompt: (String) -> Unit = {},
@@ -769,6 +771,37 @@ fun LiveVoiceCallScreen(
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             color = Color(0xFFBAE6FD),
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+
+                Surface(
+                    onClick = onCycleEngine,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("hud_engine_cycle_chip"),
+                    shape = RoundedCornerShape(50),
+                    color = Color(0xFF141B36).copy(alpha = 0.90f),
+                    border = BorderStroke(1.dp, Color(0xFFA855F7).copy(alpha = 0.55f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = "Switch active AI brain",
+                            tint = Color(0xFFC084FC),
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = activeEngineBadge,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFFF3E8FF),
                             maxLines = 1,
                             softWrap = false
                         )

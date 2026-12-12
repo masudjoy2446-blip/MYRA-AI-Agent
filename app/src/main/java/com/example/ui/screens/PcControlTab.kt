@@ -350,6 +350,18 @@ fun PcControlTab(viewModel: ControlAutomationViewModel) {
             onDisconnectHost = {
                 pcHid.disconnectHost()
             },
+            onForceConnectDiscovered = { dev ->
+                if (peer == null) return@BluetoothRemoteConnectionCard
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                when (dev.category) {
+                    "phone" -> peer.connectToPeer(dev.address)
+                    "audio" -> peer.connectAudioOrClassicDevice(dev.address, allowBondFallback = false)
+                    else -> {
+                        pcHid.registerHidProfile()
+                        pcHid.connectHost(dev.address)
+                    }
+                }
+            },
             onPairAndConnectDiscovered = { dev ->
                 if (peer == null) return@BluetoothRemoteConnectionCard
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -636,6 +648,7 @@ private fun BluetoothRemoteConnectionCard(
     onOpenBtSettings: () -> Unit,
     onConnectHost: (String) -> Unit,
     onDisconnectHost: () -> Unit,
+    onForceConnectDiscovered: (DiscoveredBluetoothDevice) -> Unit,
     onPairAndConnectDiscovered: (DiscoveredBluetoothDevice) -> Unit,
     onConnectAudio: (String) -> Unit,
     onDisconnectAudio: (String) -> Unit,
@@ -651,7 +664,11 @@ private fun BluetoothRemoteConnectionCard(
         !peerStatusNote.isNullOrBlank() && (peerStatusNote.contains("Audio", ignoreCase = true) ||
             peerStatusNote.contains("Link MYRA", ignoreCase = true) ||
             peerStatusNote.contains("Pairing", ignoreCase = true) ||
-            peerStatusNote.contains("Paired", ignoreCase = true)) -> peerStatusNote
+            peerStatusNote.contains("Paired", ignoreCase = true) ||
+            peerStatusNote.contains("Force", ignoreCase = true) ||
+            peerStatusNote.contains("পেয়ার") ||
+            peerStatusNote.contains("ফোর্স") ||
+            peerStatusNote.contains("2nd Phone", ignoreCase = true)) -> peerStatusNote
         else -> hidState.statusNote
     }
 
@@ -798,7 +815,7 @@ private fun BluetoothRemoteConnectionCard(
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(Modifier.width(6.dp))
-                            Text("Scan & Pair", color = Color.White, maxLines = 1, softWrap = false)
+                            Text("Scan Devices", color = Color.White, maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -860,6 +877,12 @@ private fun BluetoothRemoteConnectionCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             } else {
+                Text(
+                    text = "২টি ফোনে MYRA লিংক করতে 'Force' দিন — পেয়ার লাগবে না (স্পিকার/PC HID-এ প্রয়োজনে ১ বার 'Pair' দিন)।",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = NeonCyanAccent
+                )
+                Spacer(Modifier.height(6.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     discoveredDevices.take(6).forEach { dev ->
                         Surface(
@@ -897,17 +920,36 @@ private fun BluetoothRemoteConnectionCard(
                                         Text(
                                             text = "${dev.kindLabel}${if (dev.isBonded) " • Paired" else ""}",
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                 }
                                 Spacer(Modifier.width(8.dp))
-                                Button(
-                                    onClick = { onPairAndConnectDiscovered(dev) },
-                                    contentPadding = PaddingValues(horizontal = 12.dp),
-                                    modifier = Modifier.heightIn(min = 48.dp)
-                                ) {
-                                    Text(if (dev.isBonded) "Connect" else "Pair", maxLines = 1, softWrap = false)
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Button(
+                                        onClick = { onForceConnectDiscovered(dev) },
+                                        colors = ButtonDefaults.buttonColors(containerColor = VibrantViolet),
+                                        contentPadding = PaddingValues(horizontal = 12.dp),
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    ) {
+                                        Text(
+                                            text = if (dev.isBonded) "Connect" else "Force",
+                                            color = Color.White,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                    if (!dev.isBonded) {
+                                        OutlinedButton(
+                                            onClick = { onPairAndConnectDiscovered(dev) },
+                                            contentPadding = PaddingValues(horizontal = 10.dp),
+                                            modifier = Modifier.heightIn(min = 48.dp)
+                                        ) {
+                                            Text("Pair", maxLines = 1, softWrap = false)
+                                        }
+                                    }
                                 }
                             }
                         }

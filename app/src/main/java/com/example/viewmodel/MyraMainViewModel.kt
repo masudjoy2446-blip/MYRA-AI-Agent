@@ -189,6 +189,9 @@ class MyraMainViewModel(
     private val _isTestingGroqKey = MutableStateFlow(false)
     val isTestingGroqKey: StateFlow<Boolean> = _isTestingGroqKey.asStateFlow()
 
+    private val _isTestingOpenRouterKey = MutableStateFlow(false)
+    val isTestingOpenRouterKey: StateFlow<Boolean> = _isTestingOpenRouterKey.asStateFlow()
+
     private val _isCheckingAppUpdate = MutableStateFlow(false)
     val isCheckingAppUpdate: StateFlow<Boolean> = _isCheckingAppUpdate.asStateFlow()
 
@@ -876,12 +879,16 @@ class MyraMainViewModel(
     }
 
     private fun splitIntoSpeechChunks(text: String): List<String> {
-        if (text.length <= 95) return listOf(text)
+        if (text.length <= 75) return listOf(text)
         val out = mutableListOf<String>()
         var cursor = 0
         while (cursor < text.length) {
             val remaining = text.substring(cursor)
-            val boundary = findSentenceBoundary(remaining, minChars = if (out.isEmpty()) 28 else 42)
+            val boundary = findSentenceBoundary(
+                remaining,
+                minChars = if (out.isEmpty()) 14 else 40,
+                allowCommaBreak = out.isEmpty()
+            )
             if (boundary > 0) {
                 val part = remaining.substring(0, boundary).trim()
                 if (part.isNotBlank()) out.add(part)
@@ -1060,6 +1067,7 @@ class MyraMainViewModel(
         val modeLabel = when {
             !onlineNow || repository == null -> if (fromVoice) "voice" else "chat"
             prefs.selectedEngine == AiEngine.OPEN_ROUTER -> "openrouter"
+            prefs.selectedEngine == AiEngine.MARK_HYBRID -> "mark-hybrid"
             deep -> "research"
             fromVoice -> "voice"
             else -> "chat"
@@ -1068,7 +1076,12 @@ class MyraMainViewModel(
             "offline-json"
         } else {
             when (prefs.selectedEngine) {
-                AiEngine.OPEN_ROUTER -> prefs.openRouterModel
+                AiEngine.OPEN_ROUTER -> openRouterService.lastOpenRouterModelUsed.ifBlank { prefs.openRouterModel }
+                AiEngine.MARK_HYBRID -> if (prefs.openRouterApiKey.isNotBlank()) {
+                    "${geminiService.lastActiveGeminiModel} + ${openRouterService.lastOpenRouterModelUsed}"
+                } else {
+                    geminiService.lastActiveGeminiModel
+                }
                 AiEngine.GROQ -> openRouterService.lastGroqModelUsed
                 AiEngine.GEMINI_AUTO -> geminiService.lastActiveGeminiModel
                 AiEngine.GEMINI_HYDROGEN,
@@ -1467,7 +1480,8 @@ class MyraMainViewModel(
                     return@launch
                 }
 
-                val shouldDetectCommand = prefs.selectedEngine.isGemini &&
+                val shouldDetectCommand = (prefs.selectedEngine.usesGeminiVoice ||
+                    (prefs.selectedEngine == AiEngine.OPEN_ROUTER && prefs.openRouterApiKey.isNotBlank())) &&
                     looksLikeActionOrMemoryPrompt(prompt)
                 val commandOutcome = if (shouldDetectCommand) {
                     tryDetectAndRunCommand(prompt, activeMemories, profileContext, liveScreenContext, prefs.selectedEngine)
@@ -1487,6 +1501,27 @@ class MyraMainViewModel(
                         preferFastLocal = true
                     )
                     return@launch
+                }
+
+                // Real-Time Web Grounding (Mark-XXXIX-OR) for live factual questions
+                val liveWebContext = if (onlineNow && looksLikeLiveInfoQuestion(prompt)) {
+                    openRouterService.fetchLiveGroundContext(prompt)
+                } else {
+                    ""
+                }
+                val groundedSysPrompt = if (liveWebContext.isNotBlank()) {
+                    "$sysPrompt\n\nLive Web Grounding Context (verified real-time snippets — use for accurate answers):\n$liveWebContext"
+                } else {
+                    sysPrompt
+                }
+                val groundedUserPrompt = buildString {
+                    append(prompt)
+                    if (actionNote != null) {
+                        append("\n[System executed action: $actionNote]")
+                    }
+                    if (liveWebContext.isNotBlank()) {
+                        append("\n[Live Web Facts:\n$liveWebContext]")
+                    }
                 }
 
                 // Attach Live Camera or Live Screen Share frame when active for real-time multimodal perception!
@@ -1510,17 +1545,17 @@ class MyraMainViewModel(
                 val finalResponse = if (activeVisualFeed != null) {
                     val (feedBitmap, feedLabel) = activeVisualFeed
                     _actionBanner.value = "Visual Feed: $feedLabel"
-                    if (prefs.selectedEngine == AiEngine.GROQ && prefs.groqApiKeys.isNotBlank()) {
-                        try {
+                    when {
+                        prefs.selectedEngine == AiEngine.GROQ && prefs.groqApiKeys.isNotBlank() -> try {
                             openRouterService.groqVisionCompletion(
                                 commaSeparatedKeys = prefs.groqApiKeys,
-                                systemPrompt = "$sysPrompt\nAttached Visual Feed: $feedLabel. Describe what you directly see in natural spoken sentences.",
+                                systemPrompt = "$groundedSysPrompt\nAttached Visual Feed: $feedLabel. Describe what you directly see in natural spoken sentences.",
                                 userMessage = prompt,
                                 imageBitmap = feedBitmap
                             )
                         } catch (_: Exception) {
                             streamGeminiWithLiveFrame(
-                                prompt = prompt,
+                                prompt = groundedUserPrompt,
                                 bitmap = feedBitmap,
                                 feedLabel = feedLabel,
                                 history = history,
@@ -1535,85 +1570,147 @@ class MyraMainViewModel(
                                 onVoiceTtsStarted = { streamedVoiceAudioStarted = true }
                             )
                         }
-                    } else {
-                        streamGeminiWithLiveFrame(
-                            prompt = prompt,
-                            bitmap = feedBitmap,
-                            feedLabel = feedLabel,
+                        prefs.selectedEngine == AiEngine.OPEN_ROUTER && prefs.openRouterApiKey.isNotBlank() -> try {
+                            openRouterService.openRouterVisionCompletion(
+                                apiKey = prefs.openRouterApiKey,
+                                preferredModel = prefs.openRouterModel,
+                                systemPrompt = "$groundedSysPrompt\nAttached Visual Feed: $feedLabel. Describe what you directly see in natural spoken sentences.",
+                                userMessage = prompt,
+                                imageBitmap = feedBitmap
+                            )
+                        } catch (_: Exception) {
+                            streamGeminiWithLiveFrame(
+                                prompt = groundedUserPrompt,
+                                bitmap = feedBitmap,
+                                feedLabel = feedLabel,
+                                history = history,
+                                memories = activeMemories,
+                                usePro = false,
+                                prefs = prefs,
+                                personaDirective = personaDirective,
+                                profileContext = profileContext,
+                                isVoiceSession = isVoiceSession,
+                                liveScreenContext = liveScreenContext,
+                                streamVoiceTts = canStreamVoiceTts,
+                                onVoiceTtsStarted = { streamedVoiceAudioStarted = true }
+                            )
+                        }
+                        else -> try {
+                            streamGeminiWithLiveFrame(
+                                prompt = groundedUserPrompt,
+                                bitmap = feedBitmap,
+                                feedLabel = feedLabel,
+                                history = history,
+                                memories = activeMemories,
+                                usePro = prefs.selectedEngine == AiEngine.GEMINI_PRO,
+                                prefs = prefs,
+                                personaDirective = personaDirective,
+                                profileContext = profileContext,
+                                isVoiceSession = isVoiceSession,
+                                liveScreenContext = liveScreenContext,
+                                streamVoiceTts = canStreamVoiceTts,
+                                onVoiceTtsStarted = { streamedVoiceAudioStarted = true }
+                            )
+                        } catch (visionErr: Exception) {
+                            if (prefs.selectedEngine.isMarkHybrid && prefs.openRouterApiKey.isNotBlank()) {
+                                openRouterService.openRouterVisionCompletion(
+                                    apiKey = prefs.openRouterApiKey,
+                                    preferredModel = prefs.openRouterModel,
+                                    systemPrompt = "$groundedSysPrompt\nAttached Visual Feed: $feedLabel. Describe what you directly see in natural spoken sentences.",
+                                    userMessage = prompt,
+                                    imageBitmap = feedBitmap
+                                )
+                            } else {
+                                throw visionErr
+                            }
+                        }
+                    }
+                } else {
+                    when (prefs.selectedEngine) {
+                        AiEngine.OPEN_ROUTER -> streamOpenRouterWithVoiceTts(
+                            apiKey = prefs.openRouterApiKey,
+                            model = prefs.openRouterModel,
+                            systemPrompt = groundedSysPrompt,
+                            userMessage = groundedUserPrompt,
+                            history = history,
+                            maxTokens = if (isVoiceSession) 360 else null,
+                            streamVoiceTts = canStreamVoiceTts,
+                            onVoiceTtsStarted = { streamedVoiceAudioStarted = true }
+                        )
+                        AiEngine.MARK_HYBRID -> {
+                            val openRouterReady = prefs.openRouterApiKey.isNotBlank()
+                            if (openRouterReady) {
+                                try {
+                                    streamOpenRouterWithVoiceTts(
+                                        apiKey = prefs.openRouterApiKey,
+                                        model = prefs.openRouterModel,
+                                        systemPrompt = groundedSysPrompt,
+                                        userMessage = groundedUserPrompt,
+                                        history = history,
+                                        maxTokens = if (isVoiceSession) 360 else null,
+                                        streamVoiceTts = canStreamVoiceTts,
+                                        onVoiceTtsStarted = { streamedVoiceAudioStarted = true }
+                                    )
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (orErr: Exception) {
+                                    Log.w(TAG, "Mark Hybrid OpenRouter stream fallback to Gemini: ${orErr.message}")
+                                    streamGeminiTextWithVoiceTts(
+                                        prompt = groundedUserPrompt,
+                                        history = history,
+                                        memories = activeMemories,
+                                        deepResearch = deep,
+                                        usePro = false,
+                                        prefs = prefs,
+                                        personaDirective = personaDirective,
+                                        profileContext = profileContext,
+                                        isVoiceSession = isVoiceSession,
+                                        liveScreenContext = liveScreenContext,
+                                        activeLangTag = activeLangTag,
+                                        streamVoiceTts = canStreamVoiceTts && !streamedVoiceAudioStarted,
+                                        onVoiceTtsStarted = { streamedVoiceAudioStarted = true }
+                                    )
+                                }
+                            } else {
+                                streamGeminiTextWithVoiceTts(
+                                    prompt = groundedUserPrompt,
+                                    history = history,
+                                    memories = activeMemories,
+                                    deepResearch = deep,
+                                    usePro = false,
+                                    prefs = prefs,
+                                    personaDirective = personaDirective,
+                                    profileContext = profileContext,
+                                    isVoiceSession = isVoiceSession,
+                                    liveScreenContext = liveScreenContext,
+                                    activeLangTag = activeLangTag,
+                                    streamVoiceTts = canStreamVoiceTts,
+                                    onVoiceTtsStarted = { streamedVoiceAudioStarted = true }
+                                )
+                            }
+                        }
+                        AiEngine.GROQ -> openRouterService.groqChatCompletion(
+                            commaSeparatedKeys = prefs.groqApiKeys,
+                            systemPrompt = groundedSysPrompt,
+                            userMessage = groundedUserPrompt,
+                            history = history,
+                            maxTokens = if (isVoiceSession) 340 else null
+                        )
+                        else -> streamGeminiTextWithVoiceTts(
+                            prompt = groundedUserPrompt,
                             history = history,
                             memories = activeMemories,
+                            deepResearch = deep,
                             usePro = prefs.selectedEngine == AiEngine.GEMINI_PRO,
                             prefs = prefs,
                             personaDirective = personaDirective,
                             profileContext = profileContext,
                             isVoiceSession = isVoiceSession,
                             liveScreenContext = liveScreenContext,
+                            activeLangTag = activeLangTag,
                             streamVoiceTts = canStreamVoiceTts,
                             onVoiceTtsStarted = { streamedVoiceAudioStarted = true }
                         )
-                    }
-                } else {
-                    when (prefs.selectedEngine) {
-                        AiEngine.OPEN_ROUTER -> openRouterService.chatCompletion(
-                            apiKey = prefs.openRouterApiKey,
-                            model = prefs.openRouterModel,
-                            systemPrompt = sysPrompt,
-                            userMessage = prompt,
-                            history = history
-                        )
-                        AiEngine.GROQ -> openRouterService.groqChatCompletion(
-                            commaSeparatedKeys = prefs.groqApiKeys,
-                            systemPrompt = sysPrompt,
-                            userMessage = prompt,
-                            history = history,
-                            maxTokens = if (isVoiceSession) 320 else null
-                        )
-                        else -> {
-                            var lastChunk = ""
-                            var spokenCursor = 0
-                            geminiService.streamConversation(
-                                prompt = if (actionNote != null) "$prompt\n[System executed action: $actionNote]" else prompt,
-                                history = history,
-                                memories = activeMemories,
-                                deepResearch = deep,
-                                useProModel = prefs.selectedEngine == AiEngine.GEMINI_PRO,
-                                assistantName = prefs.assistantName,
-                                personalityDirective = personaDirective,
-                                responseStyle = prefs.responseStyle,
-                                personalProfileContext = profileContext,
-                                isVoiceMode = isVoiceSession,
-                                screenContext = liveScreenContext,
-                                preferredEngine = prefs.selectedEngine,
-                                preferredLanguageTag = activeLangTag
-                            ).collect { partial ->
-                                lastChunk = partial
-                                _streamingReply.value = partial
-                                if (canStreamVoiceTts) {
-                                    val pending = partial.substring(spokenCursor)
-                                    val boundary = findSentenceBoundary(
-                                        pending,
-                                        minChars = if (!streamedVoiceAudioStarted) 8 else 32,
-                                        allowCommaBreak = !streamedVoiceAudioStarted
-                                    )
-                                    if (boundary > 0) {
-                                        val sentence = pending.substring(0, boundary).trim()
-                                        spokenCursor += boundary
-                                        if (sentence.any { it.isLetterOrDigit() }) {
-                                            voiceEngine.speakQueued(sentence, flush = !streamedVoiceAudioStarted)
-                                            streamedVoiceAudioStarted = true
-                                        }
-                                    }
-                                }
-                            }
-                            if (canStreamVoiceTts && spokenCursor < lastChunk.length) {
-                                val tail = lastChunk.substring(spokenCursor).trim()
-                                if (tail.any { it.isLetterOrDigit() }) {
-                                    voiceEngine.speakQueued(tail, flush = !streamedVoiceAudioStarted)
-                                    streamedVoiceAudioStarted = true
-                                }
-                            }
-                            lastChunk
-                        }
                     }
                 }
 
@@ -1662,12 +1759,12 @@ class MyraMainViewModel(
                 val isKeyAuthFailure = errLower.contains("401") ||
                     errLower.contains("invalid_api_key") ||
                     errLower.contains("api key")
-                val canTryCloudFailover = !isNetworkProblem && (isServerBusy || prefs.selectedEngine == AiEngine.GROQ || prefs.selectedEngine == AiEngine.OPEN_ROUTER)
+                val canTryCloudFailover = !isNetworkProblem && (isServerBusy || prefs.selectedEngine == AiEngine.GROQ || prefs.selectedEngine == AiEngine.OPEN_ROUTER || prefs.selectedEngine.isMarkHybrid)
 
                 // Seamless bidirectional failover: Gemini <-> Groq / OpenRouter
                 if (canTryCloudFailover) {
                     val backupReply = try {
-                        if (prefs.selectedEngine.isGemini) {
+                        if (prefs.selectedEngine.isGemini || prefs.selectedEngine.isMarkHybrid) {
                             when {
                                 prefs.groqApiKeys.isNotBlank() -> openRouterService.groqChatCompletion(
                                     commaSeparatedKeys = prefs.groqApiKeys,
@@ -1875,6 +1972,143 @@ class MyraMainViewModel(
         return lastChunk
     }
 
+    private suspend fun streamGeminiTextWithVoiceTts(
+        prompt: String,
+        history: List<ChatMessage>,
+        memories: List<AiMemory>,
+        deepResearch: Boolean,
+        usePro: Boolean,
+        prefs: MyraPreferences,
+        personaDirective: String,
+        profileContext: String,
+        isVoiceSession: Boolean,
+        liveScreenContext: String,
+        activeLangTag: String,
+        streamVoiceTts: Boolean,
+        onVoiceTtsStarted: () -> Unit
+    ): String {
+        var lastChunk = ""
+        var spokenCursor = 0
+        var startedTts = false
+        geminiService.streamConversation(
+            prompt = prompt,
+            history = history,
+            memories = memories,
+            deepResearch = deepResearch,
+            useProModel = usePro,
+            assistantName = prefs.assistantName,
+            personalityDirective = personaDirective,
+            responseStyle = prefs.responseStyle,
+            personalProfileContext = profileContext,
+            isVoiceMode = isVoiceSession,
+            screenContext = liveScreenContext,
+            preferredEngine = prefs.selectedEngine,
+            preferredLanguageTag = activeLangTag
+        ).collect { partial ->
+            lastChunk = partial
+            _streamingReply.value = partial
+            if (streamVoiceTts) {
+                val pending = partial.substring(spokenCursor)
+                val boundary = findSentenceBoundary(
+                    pending,
+                    minChars = if (!startedTts) 8 else 30,
+                    allowCommaBreak = !startedTts
+                )
+                if (boundary > 0) {
+                    val sentence = pending.substring(0, boundary).trim()
+                    spokenCursor += boundary
+                    if (sentence.any { it.isLetterOrDigit() }) {
+                        voiceEngine.speakQueued(sentence, flush = !startedTts)
+                        if (!startedTts) {
+                            startedTts = true
+                            onVoiceTtsStarted()
+                        }
+                    }
+                }
+            }
+        }
+        if (streamVoiceTts && spokenCursor < lastChunk.length) {
+            val tail = lastChunk.substring(spokenCursor).trim()
+            if (tail.any { it.isLetterOrDigit() }) {
+                voiceEngine.speakQueued(tail, flush = !startedTts)
+                if (!startedTts) {
+                    startedTts = true
+                    onVoiceTtsStarted()
+                }
+            }
+        }
+        return lastChunk
+    }
+
+    private suspend fun streamOpenRouterWithVoiceTts(
+        apiKey: String,
+        model: String,
+        systemPrompt: String,
+        userMessage: String,
+        history: List<ChatMessage>,
+        maxTokens: Int?,
+        streamVoiceTts: Boolean,
+        onVoiceTtsStarted: () -> Unit
+    ): String {
+        var lastChunk = ""
+        var spokenCursor = 0
+        var startedTts = false
+        openRouterService.streamChatCompletion(
+            apiKey = apiKey,
+            model = model,
+            systemPrompt = systemPrompt,
+            userMessage = userMessage,
+            history = history,
+            maxTokens = maxTokens
+        ).collect { partial ->
+            lastChunk = partial
+            _streamingReply.value = partial
+            if (streamVoiceTts) {
+                val pending = partial.substring(spokenCursor)
+                val boundary = findSentenceBoundary(
+                    pending,
+                    minChars = if (!startedTts) 8 else 30,
+                    allowCommaBreak = !startedTts
+                )
+                if (boundary > 0) {
+                    val sentence = pending.substring(0, boundary).trim()
+                    spokenCursor += boundary
+                    if (sentence.any { it.isLetterOrDigit() }) {
+                        voiceEngine.speakQueued(sentence, flush = !startedTts)
+                        if (!startedTts) {
+                            startedTts = true
+                            onVoiceTtsStarted()
+                        }
+                    }
+                }
+            }
+        }
+        if (streamVoiceTts && spokenCursor < lastChunk.length) {
+            val tail = lastChunk.substring(spokenCursor).trim()
+            if (tail.any { it.isLetterOrDigit() }) {
+                voiceEngine.speakQueued(tail, flush = !startedTts)
+                if (!startedTts) {
+                    startedTts = true
+                    onVoiceTtsStarted()
+                }
+            }
+        }
+        return lastChunk
+    }
+
+    private fun looksLikeLiveInfoQuestion(prompt: String): Boolean {
+        val lower = prompt.lowercase(Locale.ROOT)
+        val liveKeywords = listOf(
+            "আজকের", "এখনকার", "বর্তমান", "লাইভ", "সর্বশেষ", "আবহাওয়া", "আবহাওয়া", "বৃষ্টি", "তাপমাত্রা",
+            "খেলা", "স্কোর", "ম্যাচ", "দাম", "বাজারদর", "ডলার", "স্বর্ণ", "রূপা", "পেট্রোল", "খবর",
+            "কে এখন", "বর্তমানে কে", "প্রধানমন্ত্রী", "প্রেসিডেন্ট", "সংবাদ",
+            "weather", "temperature", "forecast", "live score", "match score", "price of", "exchange rate",
+            "dollar rate", "gold price", "latest news", "current ", "today's", "who is the president",
+            "who is the prime minister", "right now in", "what happened today"
+        )
+        return liveKeywords.any { lower.contains(it) }
+    }
+
     private fun isPureQuietOrListenPhrase(text: String): Boolean {
         val clean = text.lowercase(Locale.ROOT)
             .replace(Regex("[^\\p{L}\\p{N}\\s]"), " ")
@@ -1938,7 +2172,7 @@ class MyraMainViewModel(
     ): Boolean {
         val prefs = preferences.value
         val onlineNow = connectivityObserver.checkCurrentConnectivity() && !prefs.forceOfflineMode
-        if (!onlineNow || !prefs.selectedEngine.isGemini) return false
+        if (!onlineNow || !prefs.selectedEngine.usesGeminiVoice) return false
 
         val allMemories = (memoriesState.value as? UiState.Success)?.data.orEmpty()
         val history = (messagesState.value as? UiState.Success)?.data.orEmpty()
@@ -1983,6 +2217,7 @@ class MyraMainViewModel(
             if (voiceEngine.isLikelyEchoPublic(prompt, triggeredViaBargeIn)) {
                 return true
             }
+            voiceEngine.publishRecognizedTranscript(prompt)
 
             val lowerPrompt = prompt.lowercase(Locale.ROOT)
             val isHudOrNewsSpecialFlow = isPureQuietOrListenPhrase(prompt) ||
@@ -2033,12 +2268,16 @@ class MyraMainViewModel(
             _errorBanner.value = null
             _actionBanner.value = null
 
-            val modelLabel = geminiService.lastActiveGeminiModel
+            val modelLabel = if (prefs.selectedEngine.isMarkHybrid && prefs.openRouterApiKey.isNotBlank()) {
+                "${geminiService.lastActiveGeminiModel} + ${openRouterService.lastOpenRouterModelUsed}"
+            } else {
+                geminiService.lastActiveGeminiModel
+            }
             localJsonStore.addLocalChatMessage(
                 userId = currentUserId,
                 role = "user",
                 content = prompt,
-                mode = "voice",
+                mode = if (prefs.selectedEngine.isMarkHybrid) "mark-hybrid" else "voice",
                 modelUsed = modelLabel
             )
             repository?.let { repo ->
@@ -2053,6 +2292,8 @@ class MyraMainViewModel(
 
             var actionNote: String? = null
             var spokenReply: String = result.spokenReply.trim()
+            var streamedTtsStarted = false
+            val canStreamTtsNow = prefs.autoSpeakReplies && prefs.elevenLabsApiKey.isBlank()
 
             // Prefer deterministic instant device engine first when intent is "none" or device/YouTube control
             val quickAction = if (result.intentType == "none" || result.intentType in setOf(
@@ -2075,7 +2316,6 @@ class MyraMainViewModel(
                     _actionBanner.value = actionNote
                 }
                 spokenReply = quickAction.replyText.ifBlank { spokenReply }
-                // Persist any memory/profile detected alongside the quick command
                 persistMemoryAndProfileFromTurn(
                     memoryTitle = result.memoryTitle,
                     memoryContent = result.memoryContent,
@@ -2083,6 +2323,93 @@ class MyraMainViewModel(
                     profileField = result.profileField,
                     profileValue = result.profileValue
                 )
+            } else if (result.intentType == "live_web_answer" ||
+                (result.intentType == "none" && looksLikeLiveInfoQuestion(prompt)) ||
+                (result.intentType == "none" && prefs.selectedEngine.isMarkHybrid && prefs.openRouterApiKey.isNotBlank() && visualBmp == null && prompt.length > 26)
+            ) {
+                persistMemoryAndProfileFromTurn(
+                    memoryTitle = result.memoryTitle,
+                    memoryContent = result.memoryContent,
+                    memoryCategory = result.memoryCategory,
+                    profileField = result.profileField,
+                    profileValue = result.profileValue
+                )
+                val needsWebGround = result.intentType == "live_web_answer" || looksLikeLiveInfoQuestion(prompt)
+                val webGround = if (needsWebGround) {
+                    openRouterService.fetchLiveGroundContext(result.target.ifBlank { prompt })
+                } else {
+                    ""
+                }
+                if (webGround.isNotBlank()) {
+                    _actionBanner.value = "Mark-XXXIX Live Web Grounded"
+                }
+                val nowFormatted = SimpleDateFormat("dd MMMM yyyy, EEEE, hh:mm a", Locale.US).format(Date())
+                val sysVoicePrompt = buildString {
+                    append("You are ${prefs.assistantName}, a warm, fast Android AI voice companion. Current Time: $nowFormatted. ")
+                    append("Personality: $personaDirective Response style: ${prefs.responseStyle}. ")
+                    if (isBnPrompt) {
+                        append("LANGUAGE LOCK = BANGLADESHI BENGALI (বাংলা): Answer STRICTLY in warm, clear, everyday Bangladeshi Bengali (বাংলা বর্ণমালা) in 1-3 crisp spoken sentences, plain text only, zero markdown or English sentences. ")
+                    } else {
+                        append("Keep spoken reply natural, warm, 1-3 crisp sentences, plain text only. ")
+                    }
+                    if (profileContext.isNotBlank()) append("\nProfile:\n$profileContext")
+                    if (webGround.isNotBlank()) append("\nLive Web Facts:\n$webGround")
+                }
+                val groundedPrompt = if (webGround.isNotBlank()) "$prompt\n[Live Web Facts:\n$webGround]" else prompt
+                val activeLangTag = if (isBnPrompt) "bn-BD" else prefs.voiceLanguageTag
+                val relevantMemories = selectRelevantMemories(prompt, allMemories)
+
+                val streamedAnswer = if (prefs.selectedEngine.isMarkHybrid && prefs.openRouterApiKey.isNotBlank()) {
+                    try {
+                        streamOpenRouterWithVoiceTts(
+                            apiKey = prefs.openRouterApiKey,
+                            model = prefs.openRouterModel,
+                            systemPrompt = sysVoicePrompt,
+                            userMessage = groundedPrompt,
+                            history = history,
+                            maxTokens = 320,
+                            streamVoiceTts = canStreamTtsNow,
+                            onVoiceTtsStarted = { streamedTtsStarted = true }
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        streamGeminiTextWithVoiceTts(
+                            prompt = groundedPrompt,
+                            history = history,
+                            memories = relevantMemories,
+                            deepResearch = false,
+                            usePro = false,
+                            prefs = prefs,
+                            personaDirective = personaDirective,
+                            profileContext = profileContext,
+                            isVoiceSession = true,
+                            liveScreenContext = liveScreenContext,
+                            activeLangTag = activeLangTag,
+                            streamVoiceTts = canStreamTtsNow && !streamedTtsStarted,
+                            onVoiceTtsStarted = { streamedTtsStarted = true }
+                        )
+                    }
+                } else {
+                    streamGeminiTextWithVoiceTts(
+                        prompt = groundedPrompt,
+                        history = history,
+                        memories = relevantMemories,
+                        deepResearch = false,
+                        usePro = false,
+                        prefs = prefs,
+                        personaDirective = personaDirective,
+                        profileContext = profileContext,
+                        isVoiceSession = true,
+                        liveScreenContext = liveScreenContext,
+                        activeLangTag = activeLangTag,
+                        streamVoiceTts = canStreamTtsNow,
+                        onVoiceTtsStarted = { streamedTtsStarted = true }
+                    )
+                }
+                if (streamedAnswer.isNotBlank()) {
+                    spokenReply = streamedAnswer.trim()
+                }
             } else if (result.intentType != "none") {
                 val outcome = executeDetectedAction(
                     prompt = prompt,
@@ -2134,7 +2461,7 @@ class MyraMainViewModel(
                     modeLabel = if (visualBmp != null) "live-vision" else "voice",
                     modelLabel = modelLabel,
                     fromVoice = true,
-                    autoSpeak = prefs.autoSpeakReplies,
+                    autoSpeak = prefs.autoSpeakReplies && !streamedTtsStarted,
                     spokenText = finalSpokenText,
                     preferFastLocal = false
                 )
@@ -2200,9 +2527,38 @@ class MyraMainViewModel(
         screenContext: String = "",
         preferredEngine: AiEngine = AiEngine.GEMINI_AUTO
     ): Pair<String, String?>? {
+        val prefs = preferences.value
         return try {
             val action = withTimeoutOrNull(2_400L) {
-                geminiService.detectActionAndMemory(prompt, memories, personalProfileContext, screenContext, preferredEngine)
+                if (preferredEngine == AiEngine.OPEN_ROUTER && prefs.openRouterApiKey.isNotBlank()) {
+                    openRouterService.detectActionAndMemoryWithOpenRouter(
+                        apiKey = prefs.openRouterApiKey,
+                        preferredModel = prefs.openRouterModel,
+                        userText = prompt,
+                        memories = memories,
+                        personalProfileContext = personalProfileContext,
+                        screenContext = screenContext
+                    )
+                } else {
+                    geminiService.detectActionAndMemory(
+                        prompt,
+                        memories,
+                        personalProfileContext,
+                        screenContext,
+                        preferredEngine
+                    ) ?: if (preferredEngine.isMarkHybrid && prefs.openRouterApiKey.isNotBlank()) {
+                        openRouterService.detectActionAndMemoryWithOpenRouter(
+                            apiKey = prefs.openRouterApiKey,
+                            preferredModel = prefs.openRouterModel,
+                            userText = prompt,
+                            memories = memories,
+                            personalProfileContext = personalProfileContext,
+                            screenContext = screenContext
+                        )
+                    } else {
+                        null
+                    }
+                }
             } ?: return null
             executeDetectedAction(
                 prompt = prompt,
@@ -2691,18 +3047,62 @@ class MyraMainViewModel(
         viewModelScope.launch {
             settingsStore.setEngine(engine)
             syncSettingsSnapshotToCloud()
+            _actionBanner.value = "Active AI Brain: ${engine.displayName}"
         }
     }
 
-    fun saveOpenRouterConfig(apiKey: String, model: String) {
+    fun cycleActiveEngine() {
+        val prefs = preferences.value
+        val available = buildList {
+            add(AiEngine.GEMINI_AUTO)
+            add(AiEngine.MARK_HYBRID)
+            if (prefs.openRouterApiKey.isNotBlank()) add(AiEngine.OPEN_ROUTER)
+            if (prefs.groqApiKeys.isNotBlank()) add(AiEngine.GROQ)
+        }
+        val currentIdx = available.indexOf(prefs.selectedEngine)
+        val next = available[(currentIdx + 1) % available.size]
+        selectEngine(next)
+    }
+
+    fun saveOpenRouterConfig(
+        apiKey: String,
+        model: String,
+        selectEngineAfterSave: AiEngine? = AiEngine.MARK_HYBRID,
+        verifyConnection: Boolean = true
+    ) {
         lastLocalSettingsEditAtMs = System.currentTimeMillis()
         viewModelScope.launch {
-            settingsStore.setOpenRouterConfig(apiKey, model)
+            _errorBanner.value = null
+            val cleanedKey = OpenRouterAndWebService.parseApiKeys(apiKey).firstOrNull() ?: apiKey.trim()
+            val cleanedModel = model.trim().ifBlank { "google/gemini-2.0-flash-exp:free" }
+            settingsStore.setOpenRouterConfig(cleanedKey, cleanedModel)
+            if (cleanedKey.isNotBlank() && selectEngineAfterSave != null) {
+                settingsStore.setEngine(selectEngineAfterSave)
+            }
             syncSettingsSnapshotToCloud()
-            _actionBanner.value = if (repository != null) {
-                "OpenRouter settings saved & synced to Google account."
-            } else {
-                "OpenRouter settings saved locally."
+
+            if (cleanedKey.isBlank()) {
+                _actionBanner.value = "OpenRouter key cleared."
+                return@launch
+            }
+            if (!verifyConnection) {
+                _actionBanner.value = if (repository != null) {
+                    "OpenRouter settings saved & synced to Google account."
+                } else {
+                    "OpenRouter settings saved locally."
+                }
+                return@launch
+            }
+            _isTestingOpenRouterKey.value = true
+            _actionBanner.value = "OpenRouter saved. Testing Mark-XXXIX-OR connection..."
+            val res = openRouterService.testOpenRouterConnection(cleanedKey, cleanedModel)
+            _isTestingOpenRouterKey.value = false
+            res.onSuccess { activeModel ->
+                _errorBanner.value = null
+                _actionBanner.value = "Mark-XXXIX-OR OpenRouter active ($activeModel)!"
+            }.onFailure { err ->
+                _actionBanner.value = null
+                _errorBanner.value = "OpenRouter test failed: ${err.message?.take(200) ?: "Connection error"}"
             }
         }
     }

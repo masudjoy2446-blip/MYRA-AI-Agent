@@ -252,7 +252,7 @@ fun PhoneLinkTab(viewModel: ControlAutomationViewModel) {
                                 PeerLinkState.CONNECTED_RECEIVER -> "Receiver linked with: ${connectedPeerName ?: "Main Phone"}"
                                 PeerLinkState.LISTENING_RECEIVER -> "Receiver Active — Waiting for connection..."
                                 PeerLinkState.CONNECTING -> "Connecting via Bluetooth..."
-                                PeerLinkState.DISCONNECTED -> "Scan, pair audio speakers, or link 2nd MYRA phone"
+                                PeerLinkState.DISCONNECTED -> "পেয়ার ছাড়াই Force Link করুন, বা স্পিকার/Wi-Fi কানেক্ট করুন"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -434,6 +434,12 @@ fun PhoneLinkTab(viewModel: ControlAutomationViewModel) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 } else {
+                    Text(
+                        text = "টিপস: ২টি ফোনে MYRA লিংক বা Wi-Fi-তে কোনো পেয়ার লাগবে না — সরাসরি 'Force' চাপুন।",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = NeonCyanAccent
+                    )
+                    Spacer(Modifier.height(6.dp))
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         discoveredDevices.forEach { dev ->
                             Surface(
@@ -471,26 +477,48 @@ fun PhoneLinkTab(viewModel: ControlAutomationViewModel) {
                                             Text(
                                                 text = "${dev.kindLabel} • ${dev.address}${if (dev.isBonded) " • Paired" else ""}",
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
                                             )
                                         }
                                     }
                                     Spacer(Modifier.width(8.dp))
-                                    Button(
-                                        onClick = {
-                                            peer.pairAndConnect(
-                                                address = dev.address,
-                                                asAudioProfile = dev.isAudioDevice
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Button(
+                                            onClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                peer.forceConnectDevice(
+                                                    address = dev.address,
+                                                    category = dev.category,
+                                                    isAudioDevice = dev.isAudioDevice
+                                                )
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = VibrantViolet),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                            modifier = Modifier.height(48.dp)
+                                        ) {
+                                            Text(
+                                                text = if (dev.isBonded) "Connect" else "Force",
+                                                color = Color.White,
+                                                maxLines = 1,
+                                                softWrap = false
                                             )
-                                        },
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                                        modifier = Modifier.height(48.dp)
-                                    ) {
-                                        Text(
-                                            if (dev.isBonded) "Connect" else "Pair",
-                                            maxLines = 1,
-                                            softWrap = false
-                                        )
+                                        }
+                                        if (!dev.isBonded) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    peer.pairAndConnect(
+                                                        address = dev.address,
+                                                        asAudioProfile = dev.isAudioDevice
+                                                    )
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                                modifier = Modifier.height(48.dp)
+                                            ) {
+                                                Text("Pair", maxLines = 1, softWrap = false)
+                                            }
+                                        }
                                     }
                                 }
                             }
